@@ -1098,6 +1098,59 @@
     }
 
     /**
+     * The fewest after tokens for which popular keys apply, as in difflib's autojunk rule.
+     */
+    var POPULAR_KEYS_MINIMUM_TOKENS = 200;
+
+    /**
+     * Finds the keys that are too common in the after document to start a match, by Python
+     * difflib's "autojunk" rule (SequenceMatcher.__chain_b): in a list of at least 200 tokens, a
+     * key occurring more than floor(n / 100) + 1 times is popular. Each start candidate is tried
+     * at every after position of its key, so a key that recurs in every paragraph made the
+     * search cubic; popular tokens still join matches by extension. The keys are found once for
+     * the whole document, as difflib does; canStartMatch lifts them in short ranges.
+     *
+     * @param {Array.<Token>} afterTokens All tokens of the after document.
+     * @param {Object} afterMap The map of afterTokens from createMap.
+     *
+     * @return {Set.<string>} The popular keys; empty for fewer than 200 tokens.
+     */
+    function findPopularKeys(afterTokens, afterMap){
+        var popularKeys = new Set();
+        if (afterTokens.length < POPULAR_KEYS_MINIMUM_TOKENS){
+            return popularKeys;
+        }
+        var limit = Math.floor(afterTokens.length / 100) + 1;
+        Object.keys(afterMap).forEach(function(key){
+            if (afterMap[key].length > limit){
+                popularKeys.add(key);
+            }
+        });
+        return popularKeys;
+    }
+
+    /**
+     * Checks whether a token key may start a match. Whitespace is too frequent to be a useful
+     * start, and popular keys (see findPopularKeys) make the search superlinear. In a segment
+     * whose after range is shorter than difflib's 200-token floor, popular keys may start a
+     * match: the range bounds the cost, and otherwise a popular token left alone between
+     * changes (the end tags after the last change of a document) could never match, so its
+     * element's tags would be shown on both sides.
+     *
+     * @param {Segment} segment The segment being searched.
+     * @param {string} key The token key.
+     *
+     * @return {boolean} True if a match may start at a token with this key.
+     */
+    function canStartMatch(segment, key){
+        if (key === ' '){
+            return false;
+        }
+        return segment.afterEnd - segment.afterStart < POPULAR_KEYS_MINIMUM_TOKENS ||
+            !segment.popularKeys.has(key);
+    }
+
+    /**
      * Finds and returns the best match between the before and after ranges of the segment
      * provided.
      *
@@ -1108,14 +1161,11 @@
     function findBestMatch(segment){
         var beforeTokens = segment.beforeTokens;
         var afterMap = segment.afterMap;
-        var lastSpace = null;
         var bestMatch = null;
 
         // Iterate through the entire before range to find the best match.
         for (var beforeIndex = segment.beforeStart; beforeIndex < segment.beforeEnd;
                 beforeIndex++){
-            var lookBehind = false;
-
             // If the current best match is longer than the remaining tokens, we can bail because we
             // won't find a better match.
             var remainingTokens = segment.beforeEnd - beforeIndex;
@@ -1123,20 +1173,11 @@
                 break;
             }
 
-            // If the current token is whitespace, make a note of it and move on. Trying to start a
-            // set of matches with whitespace is not efficient because it's too prevelant in most
-            // documents. Instead, if the next token yields a match, we'll see if the whitespace can
-            // be included in that match.
+            // Whitespace and popular tokens do not start matches; getFullMatch extends a match
+            // backwards over them instead.
             var beforeToken = beforeTokens[beforeIndex];
-            if (beforeToken.key === ' '){
-                lastSpace = beforeIndex;
+            if (!canStartMatch(segment, beforeToken.key)){
                 continue;
-            }
-
-            // Check to see if we just skipped a space, if so, we'll ask getFullMatch to look behind
-            // by one token to see if it can include the whitespace.
-            if (lastSpace === beforeIndex - 1){
-                lookBehind = true;
             }
 
             // If the current token is not found in the afterTokens, it won't match and we can move
@@ -1156,7 +1197,7 @@
                 // beforeTokens and afterTokens.
                 var bestMatchLength = bestMatch ? bestMatch.length : 0;
                 var match = getFullMatch(segment, beforeIndex, afterTokenLocations[position],
-                        bestMatchLength, lookBehind);
+                        bestMatchLength);
 
                 // If we got a new best match, we'll save it aside.
                 if (match && match.length > bestMatchLength){
@@ -1176,12 +1217,10 @@
      * @param {number} beforeStart The index within beforeTokens to start looking.
      * @param {number} afterStart The index within afterTokens to start looking.
      * @param {number} minLength The minimum length match that must be found.
-     * @param {boolean} lookBehind If true, attempt to match a whitespace token just before the
-     *    beforeStart and afterStart tokens.
      *
      * @return {Match} The full match.
      */
-    function getFullMatch(segment, beforeStart, afterStart, minLength, lookBehind){
+    function getFullMatch(segment, beforeStart, afterStart, minLength){
         var beforeTokens = segment.beforeTokens;
         var afterTokens = segment.afterTokens;
 
@@ -1222,17 +1261,18 @@
             }
         }
 
-        // If we've been asked to look behind, it's because both beforeTokens and afterTokens may
-        // have a whitespace token just behind the current match that was previously ignored. If so,
-        // we'll expand the current match to include it.
-        if (lookBehind && beforeStart > segment.beforeStart && afterStart > segment.afterStart){
-            var prevBeforeKey = beforeTokens[beforeStart - 1].key;
-            var prevAfterKey = afterTokens[afterStart - 1].key;
-            if (prevBeforeKey === ' ' && prevAfterKey === ' '){
-                beforeStart--;
-                afterStart--;
-                currentLength++;
+        // Tokens that cannot start a match (whitespace, popular tokens) were skipped as starts, so
+        // equal ones just before the match belong to it, as in difflib's find_longest_match. Any
+        // equal token that can start a match was already tried as the start of a longer match.
+        while (beforeStart > segment.beforeStart && afterStart > segment.afterStart){
+            var previousKey = beforeTokens[beforeStart - 1].key;
+            if (previousKey !== afterTokens[afterStart - 1].key ||
+                    canStartMatch(segment, previousKey)){
+                break;
             }
+            beforeStart--;
+            afterStart--;
+            currentLength++;
         }
 
         return new Match(beforeStart, afterStart, currentLength);
@@ -1251,10 +1291,12 @@
      * @return {Segment} The segment object.
      */
     function createSegment(beforeTokens, afterTokens, beforeIndex, afterIndex){
+        var afterMap = createMap(afterTokens);
         return {
             beforeTokens: beforeTokens,
             afterTokens: afterTokens,
-            afterMap: createMap(afterTokens),
+            afterMap: afterMap,
+            popularKeys: findPopularKeys(afterTokens, afterMap),
             beforeStart: beforeIndex,
             beforeEnd: beforeTokens.length,
             afterStart: afterIndex,
@@ -1281,6 +1323,7 @@
             beforeTokens: segment.beforeTokens,
             afterTokens: segment.afterTokens,
             afterMap: segment.afterMap,
+            popularKeys: segment.popularKeys,
             beforeStart: beforeStart,
             beforeEnd: beforeEnd,
             afterStart: afterStart,

@@ -46,7 +46,9 @@ describe('Review fixes, Phase 4: matching memory and time', function(){
         describe('matching results are unchanged', function(){
             // Inputs and the matches the library found for them before Phase 4: the diff calls
             // made by the test suite, the sample, seeded random documents with random edits and
-            // small versions of the performance inputs.
+            // small versions of the performance inputs. Row 4.3 changed cases 103 and 138 (a
+            // match now extends backwards over a run of whitespace tokens, not just one); both
+            // were reviewed and regenerated with fixtures/regenerate_matching_baseline.js.
             var baseline = require('./fixtures/matching_baseline.json');
 
             baseline.forEach(function(testCase, index){
