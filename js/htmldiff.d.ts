@@ -16,8 +16,10 @@
  * default list `iframe,object,math,svg,script,video,head,style,a,textarea` is used. The list
  * applies to this call only.
  * @return The combined HTML content with differences wrapped in `<ins>` and `<del>` tags.
- * @throws {TypeError} If `className`, `dataPrefix` or `atomicTags` is invalid. Options are
- * validated before any work, whatever the inputs.
+ * @throws {TypeError} If `className`, `dataPrefix` or `atomicTags` is invalid (options are
+ * validated before any work, whatever the inputs), or if a start tag in either document carries
+ * an attribute the diff adds itself: `data-diff-node`, `data-diff-deleted-id`, or the operation
+ * index attribute of this call (`data-operation-index`, or `data-${dataPrefix}-operation-index`).
  */
 declare function diff(before: string, after: string, className?: string | null, dataPrefix?: string | null, atomicTags?: string | null): string;
 
@@ -37,6 +39,13 @@ declare namespace diff {
          * `diff` emits it last and never wraps it.
          */
         unterminated?: true;
+        /**
+         * Present, and `true`, on an end tag that HTML implies where the document leaves it out
+         * (an `li` ended by the next `li` or by `</ul>`, a `p` ended by a `div`, …). Its `string`
+         * is `''`, so the tokens' strings still join to the document, and its `key` is that of
+         * the written end tag (`</li>`).
+         */
+        implied?: true;
     }
 
     /**
@@ -45,7 +54,8 @@ declare namespace diff {
      * @param atomicTags (Optional) Comma separated list of atomic tag names, as for `diff`. If
      * `null` or `undefined`, the default list is used. The list applies to this call only.
      * @return The tokens, in document order. Comments are removed, except a comment inside a
-     * word, which stays in that word's `string` and is left out of its `key`.
+     * word, which stays in that word's `string` and is left out of its `key`. Each end tag HTML
+     * implies is a token of its own (see `Token.implied`).
      * @throws {TypeError} If `atomicTags` is invalid.
      */
     function htmlToTokens(html: string, atomicTags?: string | null): Token[];

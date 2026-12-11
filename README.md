@@ -45,8 +45,12 @@ version because some outputs differ and invalid options now throw.
   and `<del>` inside it would be shown, not rendered; a changed textarea is now deleted and
   inserted whole. The default list is `iframe,object,math,svg,script,video,head,style,a,textarea`.
 - **Content counts.** An atomic element without a specific rule (`script`, `style`, `head`,
-  `textarea`, caller-listed tags) is compared by its whole text with whitespace collapsed; 0.9.4
-  compared it by tag name only, so a changed script or style showed nothing.
+  `textarea`, caller-listed tags) is compared by its content; 0.9.4 compared it by tag name
+  only, so a changed script or style showed nothing. Its tags count as written; in its text,
+  runs of whitespace compare as one space, except where whitespace counts: the source of
+  `script` and `style`, the value of a `textarea`, `xmp`, and text inside `pre` and `listing`
+  are compared exactly (the one newline HTML drops after `<textarea>`, `<pre>` and `<listing>`
+  is ignored). A `title` collapses whitespace, as the browser does when it shows it.
 - **Atomic element ends.** `</a >`, nested same-name elements (`<svg>` in `<svg>`), comments
   inside an atomic element, `<svg />`, and an atomic start tag that is never closed (now
   tokenized as ordinary markup instead of swallowing the rest of the document) are all handled.
@@ -58,13 +62,16 @@ version because some outputs differ and invalid options now throw.
 - **A link is its address and its content.** 0.9.4 compared links by `href` alone, so a changed
   link text (`Section 3.3.5` → `Section 3.3.6`) was not shown, and a bookmark (`<a name="…">`)
   never showed a change. A link's key is now whether it has an `href`, the `href` value, and its
-  content: text with character references decoded (`&amp;` and `&#38;` are equal) and
-  whitespace collapsed, comments ignored, and **inner markup kept verbatim** (an `<img>` inside
-  the link, or `<b>` around its text, counts). A changed link shows as the old link deleted and
+  content: text with character references decoded (`&amp;` and `&#38;` are equal) and each run
+  of whitespace compared as one space (not trimmed: `pre<a> fix</a>` and `pre<a>fix</a>` read
+  differently), comments ignored, and **inner markup kept verbatim** (an `<img>` inside the
+  link, or `<b>` around its text, counts, whitespace in its attributes included). A changed link shows as the old link deleted and
   the new one inserted. Other attributes of the link (`name`, `class`, `target`) do not count.
 - **One attribute parser** for every key: quoted, unquoted, empty and valueless values;
   case-insensitive names (`<IMG SRC>`); a value is never read from inside another attribute
   (`data-src` is not `src`). `svg`, `math` and `video` drop exactly their `data-uuid` attribute.
+- An `iframe` is its `src`, its `srcdoc` (the document it shows) and its content; an `object` is
+  its `data` and its fallback content.
 
 ### Options
 
@@ -113,6 +120,27 @@ version because some outputs differ and invalid options now throw.
   ```
 
   The output is properly nested whenever both inputs are.
+- **Optional end tags.** Tags pair as HTML pairs them: an end tag the document leaves out
+  (`<li>` ended by the next `<li>` or by `</ul>`, `<p>` by a `<div>`, `td`, `tr`, `dt`, `dd`,
+  `option`, `colgroup`, …) is implied, and the tokens include it as a token with no text. So
+  `<ul><li>A</ul>` → `<ul></ul>` marks the item itself deleted, and `<li>A</ul>` equals
+  `<li>A</li></ul>`. In a change, an implied end tag is written out. A `/` on an HTML element
+  that is not void (`<div/>`) is ignored, as in HTML; in `svg` and `math` it ends the element.
+- **One head.** When the head changes, only the new head is emitted, with
+  `data-diff-node="changed"` on its start tag (two heads made the browser move both into the
+  body). A head only inserted is marked `data-diff-node="ins"` on its start tag.
+- **Deleted active elements are inert.** A deleted `style`, `script`, `link`, `meta` or `base`,
+  a deleted head, and a deleted element holding one of these (a `style` in an `svg`) are emitted
+  inside `<template data-diff-node="del" data-operation-index="…">`: a deleted style sheet in a
+  `<del>` still styled the page.
+- **Restricted void elements** (`col`, `source`, `track`, `param`, `area`, and inserted `link`,
+  `meta`, `base`) are marked with `data-diff-node` on the tag, never wrapped:
+  `<colgroup><ins><col></ins>` is reparsed into two column groups.
+- **No duplicate ids.** In an element emitted as deleted, `id` is renamed `data-diff-deleted-id`.
+- **Reserved attributes.** `data-diff-node`, `data-diff-deleted-id` and the call's operation
+  index attribute (`data-operation-index`, or `data-<prefix>-operation-index`) are the diff's
+  own markup: an input start tag carrying one makes `diff` throw a `TypeError` (text, comments
+  and script source may contain the names).
 
 ### Matching and performance
 
@@ -150,14 +178,14 @@ version because some outputs differ and invalid options now throw.
 - **Attribute-only changes show no marker**: `<p class="a">x</p>` → `<p class="b">x</p>` outputs
   `<p class="b">x</p>`. Tags are compared by name; the output carries the new document's
   attributes. The exceptions are a link's `href`, an image's or iframe's `src`, an object's
-  `data`, and atomic elements other than links (`svg`, `math`, `video`, `script`, …), which are
-  compared by their whole text.
+  `data`, an iframe's `srcdoc`, and atomic elements other than links (`svg`, `math`, `video`,
+  `script`, …), which are compared by their content.
 - **Comments are removed** from the output, except a comment inside a word (`a<!-- -->b`), which
   stays in the word's text so that the output keeps the input's bytes.
 - **Unchanged tokens are emitted in the new document's spelling**, and whitespace that only the old
   document has is not shown.
-- **The output is not sanitized.** It contains the markup of both inputs, including deleted
-  scripts, event handler attributes and links. If either input is untrusted, sanitize the output
+- **The output is not sanitized.** It contains the markup of both inputs, including inserted
+  scripts, event handler attributes and links (deleted active elements are inert, see above). If either input is untrusted, sanitize the output
   before rendering it.
 
 ## Origin

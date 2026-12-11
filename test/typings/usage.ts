@@ -15,6 +15,7 @@ const tokensWithNull: diff.Token[] = diff.htmlToTokens("<p>a</p>", null);
 const firstString: string = tokens[0].string;
 const firstKey: string = tokens[0].key;
 const firstUnterminated: true | undefined = tokens[0].unterminated;
+const firstImplied: true | undefined = tokens[0].implied;
 const viaDefaultImportTokens: diff.Token[] = diffDefault.htmlToTokens("a");
 
 // @ts-expect-error The after document is required.
@@ -29,5 +30,5 @@ diff.htmlToTokens(42);
 tokens[0].length;
 
 export { result, withOptions, withNullOptions, withUndefinedOptions, viaDefaultImport,
-    tokensWithAtomicTags, tokensWithNull, firstString, firstKey, firstUnterminated,
+    tokensWithAtomicTags, tokensWithNull, firstString, firstKey, firstUnterminated, firstImplied,
     viaDefaultImportTokens };

@@ -224,9 +224,10 @@ describe('Review fixes, Phase 2: tokenizer', function(){
                     '<ins data-operation-index="0"><textarea>one three</textarea></ins>');
         });
 
+        // Since 8B.7 whitespace in a textarea counts (it is the control's value).
         it('should treat a textarea whose content is unchanged as equal', function(){
-            expect(diff('<textarea rows="2">a  b</textarea> x', '<textarea rows="2">a b</textarea> y'))
-                .to.equal('<textarea rows="2">a b</textarea> <del data-operation-index="1">x</del>' +
+            expect(diff('<textarea rows="2">a  b</textarea> x', '<textarea rows="2">a  b</textarea> y'))
+                .to.equal('<textarea rows="2">a  b</textarea> <del data-operation-index="1">x</del>' +
                     '<ins data-operation-index="1">y</ins>');
         });
 

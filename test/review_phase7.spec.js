@@ -35,7 +35,8 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
     function isBalanced(tokens, atomicNames){
         var open = [];
         for (var i = 0; i < tokens.length; i++){
-            var string = tokens[i].string.trim();
+            // Since 8B an end tag HTML implies is a token with no text and the end tag's key.
+            var string = tokens[i].implied ? tokens[i].key : tokens[i].string.trim();
             var tag = ELEMENT_TAG.exec(string);
             if (!tag || string[string.length - 1] !== '>'){
                 continue;
@@ -48,7 +49,7 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
                     return false;
                 }
             } else if (atomicNames.indexOf(name) === -1 &&
-                    VOID_ELEMENT_NAMES.indexOf(name) === -1 && !structure.isSelfClosingTag(string)){
+                    !structure.isCompleteStartTag(name, structure.isSelfClosingTag(string), false)){
                 open.push(name);
             }
         }
@@ -322,7 +323,18 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
             ['<p><title>Old name</title> x</p>', '<div><title>New name</title> y</div>'],
             ['<x-Å>a</x-Å>', '<x-å>a</x-å>'],
             ['<P>x <B>y</b></p>', '<div>x <b>y</B></DIV>'],
-            ['<p>&copy; a</p>', '<p>© b</p>']
+            ['<p>&copy; a</p>', '<p>© b</p>'],
+            // Phase 8B cases: optional end tags, "/" on HTML elements, marked voids.
+            ['<ul><li>A</ul>', '<ul></ul>'],
+            ['<ul><li>A<li>B<li>C</ul>', '<ol><li>A<li>C</ol>'],
+            ['<ul><li>a<ul><li>b</ul><li>c</ul>', '<ul><li>a<li>c<li>d</ul>'],
+            ['<div><p>a<p>b<div>c</div></div>', '<div><p>a b<div>c</div></div>'],
+            ['<table><tr><td>a<td>b<tr><td>c<td>d</table>', '<table><tr><td>a<td>d</table>'],
+            ['<table><thead><tr><th>h<tbody><tr><td>d</table>', '<table><tbody><tr><td>d</table>'],
+            ['<dl><dt>a<dd>b<dt>c<dd>d</dl>', '<dl><dt>a<dd>b c<dd>d</dl>'],
+            ['<section><div/>a</div><p>b</p></section>', '<section><p>a</p><div/>b</div></section>'],
+            ['<table><colgroup><col><col></colgroup><tr><td>a</table>',
+                '<table><colgroup><col></colgroup><tr><td>a<td>b</table>']
         ];
 
         baseline.forEach(function(testCase, index){
@@ -354,8 +366,10 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
 
     describe('the nesting check', function(){
         it('should find interleaved and unclosed tags, and accept proper nesting', function(){
-            expect(nestingErrors('<p><div>x</p></div>')).to.have.length(2);
-            expect(nestingErrors('<p>x')).to.eql(['<p> at 0 never closed']);
+            // Since 8B the check applies HTML's optional end tags: a div ends an open p, and a p
+            // ends with the document, so neither input below is an error with p.
+            expect(nestingErrors('<b><i>x</b></i>')).to.have.length(2);
+            expect(nestingErrors('<div>x')).to.eql(['<div> at 0 never closed']);
             expect(nestingErrors('<p a=">">x<br><img/><!-- </p> --><script>"</p>"</script></p>'))
                 .to.eql([]);
         });

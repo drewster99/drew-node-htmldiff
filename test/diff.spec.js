@@ -93,9 +93,10 @@ describe('Diff', function(){
         });
       });
   
+      // Since 8B.4 an object's fallback content counts too; other attributes still do not.
       it('should show two widgets are the same if their data attributes are the same', function() {
-        var before = html_to_tokens('<object data="a.jpg"><param>yo!</param></object>');
-        var after = html_to_tokens('<object data="a.jpg"></object>');
+        var before = html_to_tokens('<object data="a.jpg" class="x"><param>yo!</param></object>');
+        var after = html_to_tokens('<object data="a.jpg"><param>yo!</param></object>');
         var ops = calculate_operations(before, after);
         expect(ops.length).to.equal(1);
         expect(ops[0]).to.eql({

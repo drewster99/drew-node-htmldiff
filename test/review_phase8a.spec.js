@@ -173,8 +173,12 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
                 var after = '<' + name + '>New name</' + name + '>';
 
                 expect(strings(before, 'svg')).to.eql([before]);
+                // Since 8B.1 a deleted script or style is inert.
+                var deleted = name === 'style' || name === 'script' ?
+                    '<template data-diff-node="del" data-operation-index="0">' + before +
+                    '</template>' : del(0, before);
                 expect(diff(before, after, null, null, 'svg'))
-                    .to.equal(del(0, before) + ins(0, after));
+                    .to.equal(deleted + ins(0, after));
             });
         });
 
@@ -197,8 +201,10 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             var after = '<a href=x><script>s="</a>"; new()</script></a> z';
 
             expect(strings(before)).to.eql(['<a href=x><script>s="</a>"; old()</script></a>', ' ', 'z']);
+            // Since 8B.1 a deleted link holding a script is inert.
             expect(diff(before, after)).to.equal(
-                del(0, '<a href=x><script>s="</a>"; old()</script></a>') +
+                '<template data-diff-node="del" data-operation-index="0">' +
+                '<a href=x><script>s="</a>"; old()</script></a></template>' +
                 ins(0, '<a href=x><script>s="</a>"; new()</script></a>') + ' z');
             expect(strings('<a href=x><textarea></a> old</textarea></a> z'))
                 .to.eql(['<a href=x><textarea></a> old</textarea></a>', ' ', 'z']);
@@ -209,8 +215,10 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             var after = '<head><title>x</head> B</title></head><p>p</p>';
 
             expect(strings(before)).to.eql(['<head><title>x</head> A</title></head>', '<p>', 'p', '</p>']);
-            expect(diff(before, after)).to.equal(del(0, '<head><title>x</head> A</title></head>') +
-                ins(0, '<head><title>x</head> B</title></head>') + '<p>p</p>');
+            // Since 8B.1 a changed head is the new head, marked changed.
+            expect(diff(before, after)).to.equal(
+                '<head data-diff-node="changed" data-operation-index="0">' +
+                '<title>x</head> B</title></head><p>p</p>');
         });
 
         it('should not treat svg children as raw text', function(){

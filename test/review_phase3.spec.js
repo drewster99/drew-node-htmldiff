@@ -80,8 +80,10 @@ describe('Review fixes, Phase 3: comparison keys', function(){
     describe('3.2 atomic elements without a specific rule compare by their text', function(){
         it('should show a script content change', function(){
             expect(key('<script>a()</script>')).to.not.equal(key('<script>b()</script>'));
+            // Since 8B.1 a deleted script is inert.
             expect(diff('<script>a()</script>', '<script>b()</script>')).to.equal(
-                '<del data-operation-index="0"><script>a()</script></del>' +
+                '<template data-diff-node="del" data-operation-index="0"><script>a()</script>' +
+                '</template>' +
                 '<ins data-operation-index="0"><script>b()</script></ins>');
         });
 
@@ -101,8 +103,10 @@ describe('Review fixes, Phase 3: comparison keys', function(){
                 .to.not.equal(key('<object><param name="b"></object>'));
         });
 
-        it('should treat whitespace-only differences as equal', function(){
-            expect(key('<script>a( 1,\n  2)</script>')).to.equal(key('<script>a( 1, 2)</script>'));
+        // Since 8B.7 whitespace counts in script, style, textarea and xmp, and in pre.
+        it('should treat whitespace-only differences as equal where whitespace does not count',
+                function(){
+            expect(key('<x-note>a( 1,\n  2)</x-note>')).to.equal(key('<x-note>a( 1, 2)</x-note>'));
             expect(key('<![CDATA[ a\n  b ]]>')).to.equal(key('<![CDATA[ a b ]]>'));
         });
 

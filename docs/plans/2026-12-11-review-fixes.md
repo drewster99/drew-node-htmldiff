@@ -391,6 +391,77 @@ during this phase.
 | 8B.7 | Whitespace-sensitive atomic content (`textarea`, `script`, `style`, `pre` inside atomic) compared with whitespace collapsed (C2-9, K2-10) | Whitespace-sensitive elements compare their raw content |
 | 8B.8 | Deleted elements keep their `id`: duplicate ids (K2-13) | In elements emitted as deleted (`data-diff-node="del"`), `id` becomes `data-diff-deleted-id` |
 
+Result: 8B.1–8B.8 are fixed, with the 8A notes (deleted unterminated script, whitespace-sensitive
+raw text outside the atomic list, `/` on HTML elements). Tests: `test/review_phase8b.spec.js` (72
+cases); against `e3ff265` 56 failed, the other 16 pin behaviour that already held (inserted active
+elements stay active, other voids still wrapped, title whitespace, names in text/raw text, …).
+Phase 7's structural property gained 9 pairs (all 9 failed before).
+- 8B.5 (decision): an implied end is a zero-width **token**, not only a pairing position:
+  `readStructure` (the one pairing, replacing `tagPartners`/`pairingTag`/`isVoidTag`/
+  `isWrappable`) finds the implied ends, and `tokenize` inserts `{string: '', key: '</li>',
+  implied: true}` there. Positions alone were not enough: in a replace the deleted side renders
+  first, so a deleted `<li>` that implicitly closes the shared li put the inserted text outside it
+  (`<ul><li>A<li>B</ul>` → `<ul><li>A X</ul>`), and the matcher could not align an implied end
+  with a written one. As tokens, `<li>A</ul>` and `<li>A</li></ul>` are equal, and in a change the
+  renderer writes the end tag out (same DOM; whatever follows cannot land inside). Rules: the
+  table of the optional-tags section (li, dt, dd, p with its block list, rt, rp, optgroup,
+  option, thead, tbody, tfoot, tr, td, th; colgroup ended by any start tag but col/template; hr
+  ends p, option, optgroup); a start tag ends the deepest such element it can reach through
+  elements that may end with their parent (`<li><p>a<li>`, `<optgroup><option>a<optgroup>`); a
+  parent's end tag, and the end of the document (before a final unterminated token), end them;
+  a p inside a, audio, del, ins, map, noscript, video or a custom element is not implied (input
+  not properly nested). Elements in svg/math content never get implied ends. Not modeled: the
+  parser's refusal to close special elements at "any other" end tags, adoption agency, caption,
+  implied tbody start tags. `O(n log n)`: the element a start tag ends is found by binary search
+  over per-name stacks (80,000 nested `<thead>` then 80,000 `<br>`: 98 ms).
+- `/` on a non-void HTML element is ignored (`<div/>` needs `</div>`; atomic `<a/>` scans to
+  `</a>`); in svg/math and on svg/math themselves it completes the element.
+- Rendering (`renderChange` replaces `TokenWrapper`/`wrap`/`OPS`) uses the document-level
+  partners, so a change marks exactly the elements balancing kept whole. An unpaired start tag
+  (an unclosed atomic `<a>`) is now emitted unwrapped (was inside `<ins>`).
+- 8B.1: applies to whole (atomic) head tokens: both heads in changes → only the after head, with
+  `data-diff-node="changed"`; head only deleted → inert; only inserted → `data-diff-node="ins"` on
+  its start tag. Deleted style/script/link/meta/base, and deleted whole elements **holding** one
+  (an svg icon with a `<style>`, a link with a script), go into
+  `<template data-diff-node="del" data-operation-index="N">` per token (decision: inert beats
+  visible for a deleted svg whose style would restyle the page). A deleted unterminated
+  script/style is emitted after an open `<template …>` (nothing may follow it).
+- 8B.2: col, source, track, param, area and inserted link/meta/base get `data-diff-node` and the
+  operation index on the tag (before the `/` of `/>`), never a wrapper.
+- 8B.3/8B.4/8B.7: one `contentKey` for links, object fallback content, head and caller-listed
+  atomic elements: text canonical, each whitespace run one space, not trimmed (kept inside
+  pre/listing); tags verbatim (decision: also the element's own start tag in the fallback key,
+  which collapsed before); comments ignored; raw-text children by `rawTextKey`. Raw text: script,
+  style, textarea, xmp raw; title, iframe, noembed, noframes, noscript collapsed (decision for
+  title: the browser strips and collapses it when shown); the newline HTML drops after
+  `<textarea>`, `<pre>`, `<listing>` is ignored; textarea/title references decoded. iframe key:
+  `src` and `srcdoc` (presence + decoded value) and content, other attributes ignored (an iframe
+  without src was keyed by its whole text). object key: `data` and content.
+- 8B.6: checked on both input strings before the identical-input shortcut (identical inputs throw
+  too), for every complete start tag outside comments and raw text, inside atomic elements too;
+  an unterminated tag never becomes an element and is not checked. `renderOperations` checks its
+  tokens. Non-string inputs are skipped (8D.1 will reject them).
+- 8B.8: renamed on start tags marked `del`, on marked voids, and on the leading start tag of
+  deleted wrapped tokens (img, atomic link, svg); ids inside an atomic token and in inert
+  templates are left alone.
+- Existing tests changed to pin the more correct behaviour (standing permission): `diff.spec.js`
+  widget-equality now differs only by `class` (fallback content counts); 2.6 textarea "unchanged"
+  case uses equal whitespace; 3.2 deleted script is inert, and the whitespace-equality case uses
+  a custom atomic tag (script whitespace counts); Phase 7 nesting check uses `<b><i>x</b></i>` and
+  `<div>x` (`<p><div>` and `<p>x` are now properly nested); Phase 7 `isBalanced` reads implied
+  tokens and ignores `/` on HTML elements; 8A.4 deleted style/script and the link holding a script
+  are inert, the atomic head case shows one changed head. `matching_baseline.json` regenerated:
+  37 cases changed, 36 by implied end tokens, case 43 by textarea whitespace (8B.7); no other key
+  changed. `structure.js` now models implied ends, HTML/foreign self-closing and the new markers
+  (template unwrap, `data-diff-deleted-id`, `changed`); the after document is compared with
+  implied ends written out (`explicitEndTags`).
+- Real data: DPLA v1 → v2 `del 23 wifi dels 11`, output byte-identical to before 8B, 1.9 s. All
+  consecutive snapshot pairs of every site with two or more snapshots plus 30 changed HIG pages
+  (66 documents; 2 DPLA snapshots without `.main-content` skipped): 6 outputs changed, every
+  difference an `id` → `data-diff-deleted-id` rename (142 in all); all 66 outputs properly
+  nested. A scratch fuzz of 4,500 random documents with omitted end tags (lists, tables, dl, p,
+  `<div/>`), both directions: no nesting or rebuild failure.
+
 ### 8C — Matching
 | # | Finding | Fix |
 |---|---|---|

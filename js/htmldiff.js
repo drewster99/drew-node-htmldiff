@@ -437,21 +437,6 @@
     }
 
     /**
-     * Determines if the given token is a tag.
-     *
-     * @param {string} token The token in question.
-     *
-     * @return {boolean} True if the token is exactly one complete start or end tag.
-     */
-    function isTag(token){
-        return readTag(token) !== null;
-    }
-
-    function isntTag(token){
-        return !isTag(token);
-    }
-
-    /**
      * The tags treated as atomic when the caller supplies no list.
      * @see function diff.
      */
@@ -569,36 +554,6 @@
     }
 
     /**
-     * Reads the name of the element a start tag opens, lower-cased in ASCII and ended where
-     * scanTag ends it.
-     *
-     * @param {string} token The token to inspect.
-     *
-     * @return {string|null} The tag name, or null if the token does not begin with a start tag.
-     */
-    function startTagName(token){
-        if (token[0] !== '<' || !isASCIILetter(token.charAt(1))){
-            return null;
-        }
-        return asciiLowerCase(token.slice(1, endOfTagName(token, 1)));
-    }
-
-    /**
-     * Checks if the token begins with the start tag of an atomic element. An atomic tag is one
-     * whose child nodes should not be compared - the entire tag should be treated as one token.
-     * This is useful for tags where it does not make sense to insert <ins> and <del> tags.
-     *
-     * @param {string} token The token to inspect.
-     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
-     *
-     * @return {string|null} The name of the atomic tag, or null if it is not one.
-     */
-    function isStartOfAtomicTag(token, atomicTagNames){
-        var name = startTagName(token);
-        return name && atomicTagNames.has(name) ? name : null;
-    }
-
-    /**
      * The HTML elements that never have content or an end tag (the serialization list of the
      * HTML standard). Their start tags need no slash, so they are recognized by name.
      */
@@ -607,107 +562,295 @@
         'track', 'wbr']);
 
     /**
-     * Checks if a tag is a void tag: a self-closing start tag (its '/' read in the self-closing
-     * start tag state, so not the '/' that ends an unquoted value), or the start tag of an HTML
-     * void element with or without the slash. A void tag has no end tag to pair with, so it
-     * must stay out of tag pairing, and it is wrapped like text.
-     *
-     * @param {string} token The token to check.
-     *
-     * @return {boolean} True if the token is a void tag, false otherwise.
+     * HTML's optional end tags (the "Optional tags" rules of the HTML standard): for each element
+     * whose end tag may be omitted, the start tags that end it when they follow it. Each of these
+     * elements also ends when its parent ends (a p only when the parent is not one of
+     * P_PARENTS_KEEPING_IT_OPEN). colgroup is not listed: any start tag but col and template ends
+     * it (see endsColgroup).
      */
-    function isVoidTag(token){
-        return isVoid(readTag(token));
-    }
+    var CLOSED_BY_START_TAGS = {
+        li: ['li'],
+        dt: ['dt', 'dd'],
+        dd: ['dd', 'dt'],
+        p: ['address', 'article', 'aside', 'blockquote', 'details', 'dialog', 'div', 'dl',
+            'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5',
+            'h6', 'header', 'hgroup', 'hr', 'main', 'menu', 'nav', 'ol', 'p', 'pre', 'search',
+            'section', 'table', 'ul'],
+        rt: ['rt', 'rp'],
+        rp: ['rt', 'rp'],
+        optgroup: ['optgroup', 'hr'],
+        option: ['option', 'optgroup', 'hr'],
+        thead: ['tbody', 'tfoot'],
+        tbody: ['tbody', 'tfoot'],
+        tfoot: [],
+        tr: ['tr'],
+        td: ['td', 'th'],
+        th: ['td', 'th']
+    };
 
     /**
-     * Checks if a tag read by readTag is a void tag, see isVoidTag.
-     *
-     * @param {Object|null} tag The tag from readTag.
-     *
-     * @return {boolean} True for a self-closing start tag or the start tag of a void element.
+     * The element whose end tag is implied by every start tag but col and template.
      */
-    function isVoid(tag){
-        return !!tag && !tag.isEndTag && (tag.selfClosing || VOID_ELEMENT_NAMES.has(tag.name));
-    }
+    var COLGROUP_TAG_NAME = 'colgroup';
 
     /**
-     * Reads a tag for pairing start tags with end tags. The name is read by scanTag, folded in
-     * ASCII, so that `<P>` pairs with `</p>` and `<p\nclass=x>` with `</p>`, but `<x-Å>` does
-     * not pair with `</x-å>`.
-     *
-     * @param {string} token The token to read.
-     *
-     * @return {{name: string, isEndTag: boolean}|null} The lowercase tag name and whether the
-     *    token is an end tag, or null if the token takes no part in pairing (text, a void tag,
-     *    or markup that is not an element tag).
+     * The elements a p cannot end with: a p in one of these, or in an autonomous custom element
+     * (a name with '-'), needs its end tag, as the HTML standard's p rule says.
      */
-    function pairingTag(token){
-        var tag = readTag(token);
-        if (!tag || isVoid(tag)){
-            return null;
+    var P_PARENTS_KEEPING_IT_OPEN = new Set(['a', 'audio', 'del', 'ins', 'map', 'noscript',
+        'video']);
+
+    /**
+     * For each start tag name, the names of the elements it ends: CLOSED_BY_START_TAGS turned
+     * around, so that a start tag looks up only the elements it can end.
+     */
+    var ELEMENTS_ENDED_BY_START_TAG = (function(){
+        var ended = new Map();
+        Object.keys(CLOSED_BY_START_TAGS).forEach(function(element){
+            CLOSED_BY_START_TAGS[element].forEach(function(startTag){
+                if (!ended.has(startTag)){
+                    ended.set(startTag, []);
+                }
+                ended.get(startTag).push(element);
+            });
+        });
+        return ended;
+    })();
+
+    /**
+     * Checks whether an element with an optional end tag may end because its parent ends.
+     *
+     * @param {string} name The element's name.
+     * @param {string|null} parentName The name of the element it is in, or null at the top.
+     *
+     * @return {boolean} True if the element's end tag may be omitted at its parent's end.
+     */
+    function mayEndWithParent(name, parentName){
+        if (name !== COLGROUP_TAG_NAME && !CLOSED_BY_START_TAGS.hasOwnProperty(name)){
+            return false;
         }
-        return {name: tag.name, isEndTag: tag.isEndTag};
+        return name !== 'p' || parentName === null ||
+            (!P_PARENTS_KEEPING_IT_OPEN.has(parentName) && parentName.indexOf('-') === -1);
     }
 
     /**
-     * Pairs every element start tag with its end tag. This is the one definition of tag pairing,
-     * used both to keep changes balanced (balanceOperations) and to mark whole changed elements
-     * (TokenWrapper), so that the two can never disagree about which tags belong together.
-     *
-     * An end tag closes the innermost open element of its name, as an HTML parser does; the
-     * elements opened inside that one and left open are unpaired (their end was implied). An end
-     * tag with no open element of its name is unpaired. Void tags, atomic elements, text and
-     * other markup take no part. Each tag is pushed and popped at most once, so the time is
-     * linear in the number of tokens.
-     *
-     * @param {Array.<string>} strings The token strings.
-     *
-     * @return {Array.<number>} For each token, the index of its partner tag, or -1 if it has none.
+     * What a token is in the element structure, see readStructure.
      */
-    function tagPartners(strings){
+    var TagRole = {
+        // A start tag that needs an end tag.
+        start: 'start',
+        // An end tag, written or implied.
+        end: 'end',
+        // A start tag that is a whole element: a void element, or a self-closing foreign one.
+        complete: 'complete'
+    };
+
+    /**
+     * Reads the element structure of a token list: which start tag each end tag closes, and where
+     * HTML implies end tags the document leaves out. This is the one definition of tag pairing:
+     * the tokenizer adds the implied end tags it finds (see tokenize), balanceOperations keeps
+     * changes balanced with the partners, and render marks whole changed elements with them, so
+     * none of these can disagree about which tags belong together.
+     *
+     * - A start tag is complete (needs no end tag) if it is a void element, or self-closing in
+     *   svg or math content or of svg or math themselves. HTML ignores the '/' of any other
+     *   start tag: `<div/>` needs `</div>`, and treating it as complete crossed tags.
+     * - In HTML content a start tag ends the open element it implies the end of (an li before
+     *   another li, a p before a div, a td before the next td; see CLOSED_BY_START_TAGS), with
+     *   any elements inside it that may end with their parent. Without this, `<ul><li>A</ul>`
+     *   deleted left an empty li behind.
+     * - An end tag closes the innermost open element of its name, as an HTML parser does. The
+     *   elements opened inside it and left open end there implicitly if they may end with their
+     *   parent (an li at `</ul>`); otherwise they are unpaired (input not properly nested). An end
+     *   tag with no open element of its name is unpaired.
+     * - At the end of the tokens, open elements that may end with their parent end implicitly;
+     *   others are unpaired. A last token that is unterminated (see createUnterminatedToken) stays
+     *   last: the implied ends come before it.
+     * - A token the tokenizer added for an implied end tag (implied: true) is an end tag. Once
+     *   they are added, reading the tokens again implies nothing more.
+     *
+     * Each start tag is pushed and popped once, and the element a start tag ends is found with a
+     * binary search, so the time is O(n log n) in the number of tokens, whatever the nesting.
+     *
+     * @param {Array.<Object>} tokens The tokens.
+     *
+     * @return {Object} {partners, roles, impliedEnds}: for each token the index of its partner tag
+     *    or -1, and its TagRole or null (text, whole elements, other markup); and the implied end
+     *    tags, in document order, each {position, name}: it goes just before the token at
+     *    `position` (tokens.length for the end).
+     */
+    function readStructure(tokens){
         var partners = [];
-        var openElements = [];
-        var openCountByName = new Map();
-        for (var index = 0; index < strings.length; index++){
-            partners.push(-1);
-            var tag = pairingTag(strings[index]);
-            if (!tag){
-                continue;
+        var roles = [];
+        var impliedEnds = [];
+        // Open elements: {name, position, foreign, reach}. reach is the lowest stack index at
+        // which a start tag arriving while this element is on top may find an element to end:
+        // a start tag ends an element only through the elements above it, and only if each of
+        // them may end with its parent.
+        var open = [];
+        // For each name, the stack indexes of the open elements of that name, ascending.
+        var openIndexesByName = new Map();
+
+        function push(name, position, foreign){
+            var parent = open.length ? open[open.length - 1] : null;
+            var index = open.length;
+            var reach = index;
+            if (!foreign && mayEndWithParent(name, parent ? parent.name : null)){
+                reach = parent ? parent.reach : 0;
             }
-            if (!tag.isEndTag){
-                openElements.push({name: tag.name, position: index});
-                openCountByName.set(tag.name, (openCountByName.get(tag.name) || 0) + 1);
-                continue;
+            open.push({name: name, position: position, foreign: foreign, reach: reach});
+            if (!openIndexesByName.has(name)){
+                openIndexesByName.set(name, []);
             }
-            if (!openCountByName.get(tag.name)){
-                continue;
-            }
-            for (;;){
-                var element = openElements.pop();
-                openCountByName.set(element.name, openCountByName.get(element.name) - 1);
-                if (element.name === tag.name){
-                    partners[element.position] = index;
-                    partners[index] = element.position;
-                    break;
+            openIndexesByName.get(name).push(index);
+        }
+        function pop(){
+            var element = open.pop();
+            openIndexesByName.get(element.name).pop();
+            return element;
+        }
+        // Whether the open element at `index` may end where its parent does.
+        function mayEndHere(index){
+            var element = open[index];
+            return !element.foreign &&
+                mayEndWithParent(element.name, index > 0 ? open[index - 1].name : null);
+        }
+        // Ends the open elements above stack index `depth` at the token `position`: implicitly
+        // where HTML allows it, otherwise they are left unpaired.
+        function endDownTo(depth, position){
+            while (open.length > depth){
+                var allowed = mayEndHere(open.length - 1);
+                var element = pop();
+                if (allowed){
+                    impliedEnds.push({position: position, name: element.name});
                 }
             }
         }
-        return partners;
+        // The lowest stack index at or above `reach` of an open element named `name`, or -1.
+        function lowestOpenAtOrAbove(name, reach){
+            var indexes = openIndexesByName.get(name);
+            if (!indexes || !indexes.length || indexes[indexes.length - 1] < reach){
+                return -1;
+            }
+            var low = 0;
+            var high = indexes.length - 1;
+            while (low < high){
+                var middle = (low + high) >> 1;
+                if (indexes[middle] < reach){
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            return indexes[low];
+        }
+        // Ends the elements a start tag implies the end of (see CLOSED_BY_START_TAGS).
+        function startTagEnds(name, position){
+            var top = open.length ? open[open.length - 1] : null;
+            if (!top || top.foreign){
+                return;
+            }
+            var target = -1;
+            function consider(candidate){
+                var index = lowestOpenAtOrAbove(candidate, top.reach);
+                if (index !== -1 && !open[index].foreign && (target === -1 || index < target)){
+                    target = index;
+                }
+            }
+            (ELEMENTS_ENDED_BY_START_TAG.get(name) || []).forEach(consider);
+            if (name !== 'col' && name !== 'template'){
+                consider(COLGROUP_TAG_NAME);
+            }
+            if (target !== -1){
+                // The target ends because the start tag follows it, whatever its parent; the
+                // elements above it end with it.
+                while (open.length > target + 1){
+                    impliedEnds.push({position: position, name: pop().name});
+                }
+                impliedEnds.push({position: position, name: pop().name});
+            }
+        }
+
+        for (var index = 0; index < tokens.length; index++){
+            partners.push(-1);
+            roles.push(null);
+            var token = tokens[index];
+            var tag = token.implied ? {isEndTag: true, name: token.key.slice(2, -1)} :
+                readTag(token.string);
+            if (!tag){
+                continue;
+            }
+            var inForeignContent = open.length > 0 && open[open.length - 1].foreign;
+            if (!tag.isEndTag){
+                startTagEnds(tag.name, index);
+                var foreign = inForeignContent || FOREIGN_TAG_NAMES.has(tag.name);
+                if (VOID_ELEMENT_NAMES.has(tag.name) || (tag.selfClosing && foreign)){
+                    roles[index] = TagRole.complete;
+                } else {
+                    roles[index] = TagRole.start;
+                    push(tag.name, index, foreign);
+                }
+                continue;
+            }
+            roles[index] = TagRole.end;
+            var indexes = openIndexesByName.get(tag.name);
+            if (!indexes || !indexes.length){
+                continue;
+            }
+            endDownTo(indexes[indexes.length - 1] + 1, index);
+            var element = pop();
+            partners[element.position] = index;
+            partners[index] = element.position;
+        }
+        var last = tokens[tokens.length - 1];
+        endDownTo(0, last && last.unterminated ? tokens.length - 1 : tokens.length);
+        return {partners: partners, roles: roles, impliedEnds: impliedEnds};
     }
 
     /**
-     * Checks if a token can be wrapped inside a tag.
+     * Creates the token of an end tag that HTML implies where the document leaves it out (see
+     * readStructure). It has no text, so the document's tokens still join to the document, and
+     * the key of the written end tag, so that `<li>a</ul>` and `<li>a</li></ul>` compare equal.
+     * In a change, render writes it out: whatever the change puts after it must not land inside
+     * the element.
      *
-     * @param {string} token The token to check.
-     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
+     * @param {string} name The lower-case element name.
      *
-     * @return {boolean} True if the token can be wrapped inside a tag, false otherwise.
+     * @return {Object} A token with string '', key '</name>' and implied: true.
      */
-    function isWrappable(token, atomicTagNames){
-        var is_img = /^<img[\s>]/.test(token);
-        return is_img|| isntTag(token) || !!isStartOfAtomicTag(token, atomicTagNames) ||
-            isVoidTag(token);
+    function createImpliedEndToken(name){
+        return {
+            string: '',
+            key: '</' + name + '>',
+            implied: true
+        };
+    }
+
+    /**
+     * Adds the end tags HTML implies to a token list, see readStructure.
+     *
+     * @param {Array.<Object>} tokens The tokens of a document.
+     *
+     * @return {Array.<Object>} The tokens with an implied end token before each position where
+     *    HTML ends an element without an end tag.
+     */
+    function withImpliedEndTokens(tokens){
+        var impliedEnds = readStructure(tokens).impliedEnds;
+        if (!impliedEnds.length){
+            return tokens;
+        }
+        var result = [];
+        var next = 0;
+        for (var index = 0; index <= tokens.length; index++){
+            while (next < impliedEnds.length && impliedEnds[next].position === index){
+                result.push(createImpliedEndToken(impliedEnds[next].name));
+                next++;
+            }
+            if (index < tokens.length){
+                result.push(tokens[index]);
+            }
+        }
+        return result;
     }
 
     /**
@@ -773,7 +916,9 @@
      * @param {string|null|undefined} atomicTags (Optional) Comma separated list of atomic tag
      *    names; null or undefined selects the default list. The list applies to this call only.
      *
-     * @return {Array.<Object>} The list of tokens.
+     * @return {Array.<Object>} The list of tokens. An end tag that HTML implies where the
+     *    document leaves it out (an li ended by the next li) is a token of its own with no text,
+     *    see createImpliedEndToken.
      */
     function htmlToTokens(html, atomicTags){
         return tokenize(html, parseAtomicTags(atomicTags));
@@ -893,7 +1038,8 @@
                     position = rawText.end;
                 } else if (!isForeign && tag.name === PLAINTEXT_TAG_NAME){
                     break;
-                } else if (tag.name === name && !tag.selfClosing){
+                } else if (tag.name === name && !(tag.selfClosing && isForeign)){
+                    // '/' completes an element only in svg and math; `<a/>` is a start tag.
                     openStarts.push(lessThan);
                 }
             }
@@ -916,7 +1062,8 @@
      * @param {string} html The string to tokenize.
      * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
      *
-     * @return {Array.<Object>} The list of tokens.
+     * @return {Array.<Object>} The list of tokens, with a token of no text for each end tag
+     *    HTML implies (see readStructure).
      */
     function tokenize(html, atomicTagNames){
         var tokens = [];
@@ -1020,7 +1167,7 @@
             index += width;
         }
         endText(html.length);
-        return tokens;
+        return withImpliedEndTokens(tokens);
 
         /**
          * Reads the markup that starts at a '<' (see readMarkupAt), pushing its token. Comments
@@ -1075,7 +1222,10 @@
                 }
                 pushToken(html.slice(start, rawText.end));
                 return rawText.end;
-            } else if (atomicTagNames.has(name) && !tag.selfClosing){
+            } else if (atomicTagNames.has(name) &&
+                    !(tag.selfClosing && (foreignDepth > 0 || FOREIGN_TAG_NAMES.has(name)))){
+                // HTML ignores the '/' of a start tag outside svg and math: `<a/>` starts a link
+                // that its `</a>` ends.
                 var element = elements.endOfAtomicElement(name, start, tag.end);
                 if (element){
                     pushToken(html.slice(start, element.end));
@@ -1100,10 +1250,12 @@
      * @param {string} token The token to inspect.
      *
      * @return {Object|null} null if the token does not begin with a start tag; otherwise
-     *    {name, end, attributes}: the lower-case tag name, the index just after the start tag,
-     *    and the attributes in document order, each {name, value, removalStart, end} where name
-     *    is lower-cased in ASCII, value is the raw value text ('' for a valueless attribute),
-     *    and [removalStart, end) spans the attribute with the whitespace before it.
+     *    {name, end, selfClosing, attributes}: the lower-case tag name, the index just after the
+     *    start tag, whether it ends in a self-closing '/>' (see scanTag), and the attributes in
+     *    document order, each {name, value, nameStart, nameEnd, removalStart, end} where name is
+     *    lower-cased in ASCII, value is the raw value text ('' for a valueless attribute),
+     *    [nameStart, nameEnd) spans the name as written, and [removalStart, end) spans the
+     *    attribute with the whitespace before it.
      */
     function parseStartTag(token){
         if (token[0] !== '<' || !isASCIILetter(token.charAt(1))){
@@ -1116,11 +1268,13 @@
                 name: asciiLowerCase(token.slice(attribute.nameStart, attribute.nameEnd)),
                 value: attribute.valueStart === -1 ? '' :
                     token.slice(attribute.valueStart, attribute.valueEnd),
+                nameStart: attribute.nameStart,
+                nameEnd: attribute.nameEnd,
                 removalStart: attribute.removalStart,
                 end: attribute.end
             };
         });
-        return {name: tag.name, end: tag.end, attributes: attributes};
+        return {name: tag.name, end: tag.end, selfClosing: tag.selfClosing, attributes: attributes};
     }
 
     /**
@@ -1292,6 +1446,8 @@
      */
     function keyForElement(token, startTag){
         var endTagStart = endTagStartOfWholeElement(token, startTag);
+        // The element's content when the token is a whole element, else null.
+        var content = endTagStart === -1 ? null : token.slice(startTag.end, endTagStart);
         var address;
         switch (startTag.name){
         case 'img':
@@ -1299,8 +1455,8 @@
             address = attributeValue(startTag, 'src');
             return address === null ? null : '<img src=' + JSON.stringify(address) + '>';
         case 'a':
-            if (endTagStart !== -1){
-                return linkKey(token, startTag, endTagStart);
+            if (content !== null){
+                return linkKey(startTag, content);
             }
             // A link start tag on its own (when 'a' is not an atomic tag): its address.
             address = attributeValue(startTag, 'href');
@@ -1308,10 +1464,15 @@
         case 'object':
             address = attributeValue(startTag, 'data');
             if (address !== null){
-                return '<object src=' + JSON.stringify(address) + '></object>';
+                // The fallback content counts: it is what shows when the object cannot.
+                return '<object src=' + JSON.stringify(address) + '>' +
+                    (content === null ? '' : contentKey(content, false)) + '</object>';
             }
             break;
         case 'iframe':
+            if (content !== null){
+                return iframeKey(startTag, content);
+            }
             address = attributeValue(startTag, 'src');
             if (address !== null){
                 return '<iframe src=' + JSON.stringify(address) + '></iframe>';
@@ -1324,71 +1485,196 @@
             var uuid = findAttribute(startTag, 'data-uuid');
             return uuid ? token.slice(0, uuid.removalStart) + token.slice(uuid.end) : token;
         }
-        // Any other whole (atomic) element is compared by its text, so a change inside a
-        // script, style, head or caller-listed element shows.
-        return endTagStart === -1 ? null : collapseWhitespace(token);
+        if (content === null){
+            return null;
+        }
+        // Any other whole element (raw text, atomic) is compared by its content, so that a change
+        // inside a script, style, head or caller-listed element shows. Its tags count as written.
+        var startTagText = token.slice(0, startTag.end);
+        var endTagText = token.slice(endTagStart);
+        if (RAW_TEXT_TAG_NAMES.has(startTag.name)){
+            return startTagText + rawTextKey(startTag.name, content) + endTagText;
+        }
+        return startTagText + contentKey(content, PREFORMATTED_TAG_NAMES.has(startTag.name)) +
+            endTagText;
     }
 
     /**
-     * The key of a whole link: whether it has an href and what it is, and its content. A link
-     * whose text changed is a changed link even when its address didn't; other attributes (name,
-     * class, target) don't count. In the content, text is compared in its canonical spelling,
-     * comments are ignored, inner tags (an image inside the link) count, and whitespace is
-     * collapsed and trimmed. The content is sliced from the original token: offsets from a
-     * lower-cased copy are wrong when lower-casing changes a length ('İ' becomes two characters).
+     * The key of a whole link: whether it has an href and what it is, and its content (see
+     * contentKey). A link whose text changed is a changed link even when its address didn't;
+     * other attributes (name, class, target) don't count.
      *
-     * @param {string} token The whole <a> element.
-     * @param {Object} startTag The token's start tag from parseStartTag.
-     * @param {number} endTagStart The index of the token's '</a'.
+     * @param {Object} startTag The link's start tag from parseStartTag.
+     * @param {string} content The markup between the link's start and end tags.
      *
      * @return {string} The key.
      */
-    function linkKey(token, startTag, endTagStart){
+    function linkKey(startTag, content){
         var address = attributeValue(startTag, 'href');
         var opening = address === null ? '<a>' : '<a href=' + JSON.stringify(address) + '>';
-        return opening + linkContentKey(token.slice(startTag.end, endTagStart)) + '</a>';
+        return opening + contentKey(content, false) + '</a>';
     }
 
     /**
-     * The canonical form of a link's content, see linkKey. Tags and comments are found the way
-     * the tokenizer finds them, so a '<' that cannot start a tag is text.
+     * The key of a whole iframe: its address and its srcdoc, each by presence and decoded value
+     * (srcdoc is the document the iframe shows, and overrides src), and its content. Other
+     * attributes (size, title) don't count.
      *
-     * @param {string} content The markup between the link's start and end tags.
+     * @param {Object} startTag The iframe's start tag from parseStartTag.
+     * @param {string} content The text between the iframe's start and end tags.
+     *
+     * @return {string} The key.
+     */
+    function iframeKey(startTag, content){
+        var address = attributeValue(startTag, 'src');
+        var sourceDocument = attributeValue(startTag, 'srcdoc');
+        return '<iframe' + (address === null ? '' : ' src=' + JSON.stringify(address)) +
+            (sourceDocument === null ? '' : ' srcdoc=' + JSON.stringify(sourceDocument)) + '>' +
+            rawTextKey('iframe', content) + '</iframe>';
+    }
+
+    /**
+     * Elements whose markup content keeps its whitespace when shown, and after whose start tag
+     * HTML drops one newline.
+     */
+    var PREFORMATTED_TAG_NAMES = new Set(['pre', 'listing']);
+
+    /**
+     * Raw text elements whose whitespace counts: a textarea's value, the source of a script or
+     * a style sheet (whitespace inside a string or a selector changes it), and xmp, shown
+     * preformatted. A title is not here: the browser strips and collapses its whitespace when it
+     * shows it; nor are iframe, noembed, noframes and noscript, whose text is not shown as such.
+     */
+    var WHITESPACE_SENSITIVE_RAW_TEXT_TAG_NAMES = new Set(['script', 'style', 'textarea', 'xmp']);
+
+    /**
+     * The escapable raw text elements: their text has character references, unlike script or
+     * style source.
+     */
+    var ESCAPABLE_RAW_TEXT_TAG_NAMES = new Set(['textarea', 'title']);
+
+    /**
+     * Removes the one newline HTML drops right after the start tag of a textarea, pre or
+     * listing, so that `<textarea>\nA</textarea>` and `<textarea>A</textarea>` compare equal.
+     *
+     * @param {string} text The element's text.
+     *
+     * @return {string} The text without a leading newline.
+     */
+    function withoutLeadingNewline(text){
+        if (text.startsWith('\r\n')){
+            return text.slice(2);
+        }
+        return text[0] === '\n' || text[0] === '\r' ? text.slice(1) : text;
+    }
+
+    /**
+     * The key of the content of a raw text element: raw where whitespace counts (see
+     * WHITESPACE_SENSITIVE_RAW_TEXT_TAG_NAMES), else with whitespace collapsed; character
+     * references decoded in escapable raw text.
+     *
+     * @param {string} name The lower-case element name.
+     * @param {string} content The text between the start and end tags.
+     *
+     * @return {string} The key of the content.
+     */
+    function rawTextKey(name, content){
+        var text = ESCAPABLE_RAW_TEXT_TAG_NAMES.has(name) ? canonicalText(content) : content;
+        if (name === 'textarea'){
+            text = withoutLeadingNewline(text);
+        }
+        return WHITESPACE_SENSITIVE_RAW_TEXT_TAG_NAMES.has(name) ? text : collapseWhitespace(text);
+    }
+
+    /**
+     * The canonical form of an element's markup content, for the keys of whole elements (links,
+     * object fallback content, head, caller-listed atomic elements). Markup is found the way the
+     * tokenizer finds it, so a '<' that cannot start a tag is text.
+     *
+     * - Text is in its canonical spelling (see canonicalText), with each run of whitespace
+     *   collapsed to one space, not trimmed: `pre<a> fix</a>` and `pre<a>fix</a>` show
+     *   different text. Inside pre and listing whitespace counts and is kept.
+     * - Tags (and CDATA sections, bogus comments) count as written, whitespace and all: a
+     *   changed `alt="one  two"` inside a link is a changed link.
+     * - Comments are ignored.
+     * - A raw text child (a script in a link) counts by its tags and rawTextKey.
+     *
+     * @param {string} content The markup between an element's start and end tags.
+     * @param {boolean} isPreformatted Whether the element itself is a pre or listing.
      *
      * @return {string} The canonical content.
      */
-    function linkContentKey(content){
+    function contentKey(content, isPreformatted){
         var finder = createFinder(content);
         var elements = createElementReader(content, finder);
         var parts = [];
+        // The canonical text pieces read since the last tag; comments only separate them.
+        var textPieces = [];
+        var preformattedDepth = isPreformatted ? 1 : 0;
+        var dropsNewline = isPreformatted;
+        var foreignDepth = 0;
+
+        function endText(){
+            var text = textPieces.join('');
+            textPieces = [];
+            if (preformattedDepth > 0){
+                parts.push(dropsNewline ? withoutLeadingNewline(text) : text);
+            } else {
+                parts.push(collapseWhitespace(text));
+            }
+            dropsNewline = false;
+        }
+
         var textStart = 0;
         var lessThan = content.indexOf('<');
         while (lessThan !== -1){
-            var markupEnd = -1;
-            var markup = readMarkupAt(content, lessThan, false, finder);
-            if (markup && markup.kind === MarkupKind.comment){
-                markupEnd = markup.end;
-                parts.push(canonicalText(content.slice(textStart, lessThan)));
-            } else if (markup && markup.kind === MarkupKind.tag){
-                markupEnd = markup.end;
-                var tag = markup.tag;
-                if (tag.complete && !tag.isEndTag && RAW_TEXT_TAG_NAMES.has(tag.name)){
-                    // A raw text child (a script in the link) is markup as a whole, not text.
-                    var rawText = elements.endOfRawTextElement(tag.name, tag.end);
-                    markupEnd = rawText ? rawText.end : content.length;
-                }
-                parts.push(canonicalText(content.slice(textStart, lessThan)),
-                    content.slice(lessThan, markupEnd));
-            }
-            if (markupEnd === -1){
+            var markup = readMarkupAt(content, lessThan, foreignDepth > 0, finder);
+            if (!markup){
                 lessThan = content.indexOf('<', lessThan + 1);
-            } else {
-                textStart = markupEnd;
-                lessThan = content.indexOf('<', markupEnd);
+                continue;
             }
+            textPieces.push(canonicalText(content.slice(textStart, lessThan)));
+            var markupEnd = markup.end;
+            var tag = markup.tag;
+            if (markup.kind !== MarkupKind.comment){
+                endText();
+            }
+            if (tag && tag.complete && !tag.isEndTag && foreignDepth === 0 &&
+                    RAW_TEXT_TAG_NAMES.has(tag.name)){
+                var rawText = elements.endOfRawTextElement(tag.name, tag.end);
+                var rawTextEnd = rawText ? rawText.endTagStart : content.length;
+                markupEnd = rawText ? rawText.end : content.length;
+                parts.push(content.slice(lessThan, tag.end),
+                    rawTextKey(tag.name, content.slice(tag.end, rawTextEnd)),
+                    content.slice(rawTextEnd, markupEnd));
+            } else if (tag && tag.complete && !tag.isEndTag && foreignDepth === 0 &&
+                    tag.name === PLAINTEXT_TAG_NAME){
+                markupEnd = content.length;
+                parts.push(content.slice(lessThan));
+            } else if (markup.kind !== MarkupKind.comment){
+                parts.push(content.slice(lessThan, markupEnd));
+                if (tag && foreignDepth === 0 && PREFORMATTED_TAG_NAMES.has(tag.name)){
+                    if (!tag.isEndTag){
+                        preformattedDepth++;
+                        dropsNewline = true;
+                    } else if (preformattedDepth > 0){
+                        preformattedDepth--;
+                    }
+                }
+                if (tag && FOREIGN_TAG_NAMES.has(tag.name)){
+                    if (tag.isEndTag){
+                        foreignDepth = Math.max(0, foreignDepth - 1);
+                    } else if (!tag.selfClosing){
+                        foreignDepth++;
+                    }
+                }
+            }
+            textStart = markupEnd;
+            lessThan = content.indexOf('<', markupEnd);
         }
-        parts.push(canonicalText(content.slice(textStart)));
-        return collapseWhitespace(parts.join('')).trim();
+        textPieces.push(canonicalText(content.slice(textStart)));
+        endText();
+        return parts.join('');
     }
 
     /**
@@ -2041,13 +2327,8 @@
      * @return {Array.<Object>} The operations, with every change balanced on both sides.
      */
     function balanceOperations(beforeTokens, afterTokens, operations){
-        function strings(tokens){
-            return tokens.map(function(token){
-                return token.string;
-            });
-        }
-        var beforePartners = tagPartners(strings(beforeTokens));
-        var afterPartners = tagPartners(strings(afterTokens));
+        var beforePartners = readStructure(beforeTokens).partners;
+        var afterPartners = readStructure(afterTokens).partners;
         operations = slideToBalancedPositions(operations, beforeTokens, afterTokens,
             beforePartners, afterPartners);
 
@@ -2238,162 +2519,313 @@
     }
 
     /**
-     * A TokenWrapper provides a utility for grouping segments of tokens based on whether they're
-     * wrappable or not. A tag is considered wrappable if it is closed within the given set of
-     * tokens. For example, given the following tokens:
-     *
-     *      ['</b>', 'this', ' ', 'is', ' ', 'a', ' ', '<b>', 'test', '</b>', '!']
-     *
-     * The first '</b>' is not considered wrappable since the tag is not fully contained within the
-     * array of tokens. The '<b>', 'test', and '</b>' would be a part of the same wrappable segment
-     * since the entire bold tag is within the set of tokens.
-     *
-     * TokenWrapper has a method 'combine' which allows walking over the segments to wrap them in
-     * tags.
-     *
-     * Tags are paired by tagPartners, the same pairing that balanceOperations uses, so that an
-     * element balanceOperations kept whole in a change is always marked as a whole here, even
-     * when it contains a stray end tag of another name.
+     * The attribute that marks an element shown as changed as a whole: "ins", "del", or, on the
+     * one head of a document whose head changed, "changed". Reserved: see
+     * rejectReservedAttributes.
      */
-    function TokenWrapper(tokens, atomicTagNames){
-        this.tokens = tokens;
-        var partners = tagPartners(tokens);
-        this.notes = tokens.map(function(token, index){
-            return {
-                isWrappable: isWrappable(token, atomicTagNames),
-                insertedTag: partners[index] > index
-            };
+    var DIFF_NODE_ATTRIBUTE = 'data-diff-node';
+
+    /**
+     * The name an `id` attribute takes in an element emitted as deleted, so that the output has
+     * no duplicate ids when the new document has an element with the same id. Reserved.
+     */
+    var DELETED_ID_ATTRIBUTE = 'data-diff-deleted-id';
+
+    /**
+     * Void elements whose parents restrict their content (a col in a colgroup, a source in a
+     * picture, a param in an object, an area in a map, and head metadata). An <ins> or <del>
+     * around one is invalid there: `<colgroup><ins><col></ins>` is reparsed into two column
+     * groups. They are marked by DIFF_NODE_ATTRIBUTE on the tag instead.
+     */
+    var ATTRIBUTE_MARKED_VOID_TAG_NAMES = new Set(['col', 'source', 'track', 'param', 'area',
+        'base', 'link', 'meta']);
+
+    /**
+     * Elements that act on the page wherever they are, shown or not: style sheets, scripts, and
+     * metadata that changes the base address or reloads the page. A deleted one must not act,
+     * so it is emitted inside an inert <template> (see renderChange).
+     */
+    var ACTIVE_TAG_NAMES = new Set(['style', 'link', 'script', 'meta', 'base']);
+
+    /**
+     * The name of the element whose change is shown as one changed element (see render).
+     */
+    var HEAD_TAG_NAME = 'head';
+
+    /**
+     * The name of the operation index attribute for a validated data prefix.
+     *
+     * @param {string} dataPrefix The validated prefix, or ''.
+     *
+     * @return {string} 'data-operation-index' or 'data-<prefix>-operation-index'.
+     */
+    function operationIndexAttributeName(dataPrefix){
+        return 'data-' + (dataPrefix ? dataPrefix + '-' : '') + 'operation-index';
+    }
+
+    /**
+     * Calls `visit` for each complete start tag in a piece of HTML, reading markup the way the
+     * tokenizer does: comments, CDATA sections and bogus comments are skipped, and so is the
+     * content of raw text elements in HTML content, which is text, not tags. A construct the
+     * input ends inside ends the walk: in HTML it takes the rest of the input, so no element
+     * starts after it.
+     *
+     * @param {string} html The HTML.
+     * @param {function(Object, number): boolean} visit Called with the tag from scanTag and the
+     *    index of its '<'; returning true stops the walk.
+     *
+     * @return {boolean} True if visit stopped the walk.
+     */
+    function someStartTag(html, visit){
+        var finder = createFinder(html);
+        var elements = createElementReader(html, finder);
+        var foreignDepth = 0;
+        var position = 0;
+        for (;;){
+            var lessThan = html.indexOf('<', position);
+            if (lessThan === -1){
+                return false;
+            }
+            var markup = readMarkupAt(html, lessThan, foreignDepth > 0, finder);
+            if (!markup){
+                position = lessThan + 1;
+                continue;
+            }
+            if (!markup.complete){
+                return false;
+            }
+            position = markup.end;
+            var tag = markup.tag;
+            if (!tag){
+                continue;
+            }
+            if (tag.isEndTag){
+                if (FOREIGN_TAG_NAMES.has(tag.name) && foreignDepth > 0){
+                    foreignDepth--;
+                }
+                continue;
+            }
+            if (visit(tag, lessThan)){
+                return true;
+            }
+            if (foreignDepth === 0 && tag.name === PLAINTEXT_TAG_NAME){
+                return false;
+            }
+            if (foreignDepth === 0 && RAW_TEXT_TAG_NAMES.has(tag.name)){
+                var rawText = elements.endOfRawTextElement(tag.name, tag.end);
+                if (!rawText){
+                    return false;
+                }
+                position = rawText.end;
+            } else if (FOREIGN_TAG_NAMES.has(tag.name) && !tag.selfClosing){
+                foreignDepth++;
+            }
+        }
+    }
+
+    /**
+     * Rejects input that already carries an attribute the renderer adds. Such input made the
+     * output ambiguous: a deleted `<p data-diff-node="ins">` got a second data-diff-node, and a
+     * browser keeps the first, so a deletion read as an insertion. Only complete start tags
+     * count (see someStartTag); text, comments and raw text such as script source can hold
+     * these names.
+     *
+     * @param {string} html A document.
+     * @param {string} operationIndexAttribute The operation index attribute name of the call.
+     *
+     * @throws {TypeError} If a start tag in the document has data-diff-node,
+     *    data-diff-deleted-id or the operation index attribute (names compared in ASCII
+     *    lower case, as HTML reads them).
+     */
+    function rejectReservedAttributes(html, operationIndexAttribute){
+        // Every reserved name begins with 'data-'; most documents can be passed at once.
+        if (typeof html !== 'string' || !/data-/i.test(html)){
+            return;
+        }
+        var reserved = [DIFF_NODE_ATTRIBUTE, DELETED_ID_ATTRIBUTE, operationIndexAttribute];
+        someStartTag(html, function(tag, start){
+            var attributes = [];
+            scanTag(html, start, attributes);
+            attributes.forEach(function(attribute){
+                var name = asciiLowerCase(html.slice(attribute.nameStart, attribute.nameEnd));
+                if (reserved.indexOf(name) !== -1){
+                    throw new TypeError('the input has a start tag with the attribute "' + name +
+                        '", which the diff reserves for its own markup (' + reserved.join(', ') +
+                        '): ' + JSON.stringify(html.slice(start, Math.min(tag.end, start + 120))));
+                }
+            });
+            return false;
         });
     }
 
     /**
-     * Wraps the contained tokens in tags based on output given by a map function. Each segment of
-     * tokens will be visited. A segment is a continuous run of either all wrappable
-     * tokens or unwrappable tokens. The given map function will be called with each segment of
-     * tokens and the resulting strings will be combined to form the wrapped HTML.
+     * Checks whether a token is or holds an element that acts on the page (see
+     * ACTIVE_TAG_NAMES): a style, script, link, meta or base element, or a whole element with
+     * one inside (a style in an svg icon, a script in a link).
      *
-     * @param {function(boolean, Array.<string>)} mapFn A function called with an array of tokens
-     *      and whether those tokens are wrappable or not. The result should be a string.
-     */
-    TokenWrapper.prototype.combine = function(mapFn, tagFn){
-        var notes = this.notes;
-        var tokens = this.tokens.slice();
-        var segments = tokens.reduce(function(data, token, index){
-            if (notes[index].insertedTag){
-                tokens[index] = tagFn(tokens[index]);
-            }
-            if (data.status === null){
-                data.status = notes[index].isWrappable;
-            }
-            var status = notes[index].isWrappable;
-            if (status !== data.status){
-                data.list.push({
-                    isWrappable: data.status,
-                    tokens: tokens.slice(data.lastIndex, index)
-                });
-                data.lastIndex = index;
-                data.status = status;
-            }
-            if (index === tokens.length - 1){
-                data.list.push({
-                    isWrappable: data.status,
-                    tokens: tokens.slice(data.lastIndex, index + 1)
-                });
-            }
-            return data;
-        }, {list: [], status: null, lastIndex: 0}).list;
-
-        return segments.map(mapFn).join('');
-    };
-
-    /**
-     * Wraps and concatenates a list of tokens with a tag. Does not wrap tag tokens,
-     * unless they are wrappable (i.e. void and atomic tags).
+     * @param {string} string The token's string.
      *
-     * @param {sting} tag The tag name of the wrapper tags.
-     * @param {Array.<string>} content The list of tokens to wrap.
-     * @param {string} dataPrefix The validated prefix to use in data attributes, or ''.
-     * @param {string} className The escaped class name to include in the wrapper tag, or ''.
-     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
+     * @return {boolean} True if the token holds an active element.
      */
-    function wrap(tag, content, opIndex, dataPrefix, className, atomicTagNames){
-        var wrapper = new TokenWrapper(content, atomicTagNames);
-        dataPrefix = dataPrefix ? dataPrefix + '-' : '';
-        var attrs = ' data-' + dataPrefix + 'operation-index="' + opIndex + '"';
-        if (className){
-            attrs += ' class="' + className + '"';
+    function holdsActiveElement(string){
+        if (string.indexOf('<') === -1){
+            return false;
         }
-
-        return wrapper.combine(function(segment){
-            var val = segment.tokens.join('');
-            if (!segment.isWrappable){
-                return val;
-            }
-            if (val.trim()){
-                return '<' + tag + attrs + '>' + val + '</' + tag + '>';
-            }
-            // Whitespace alone gets no marker, but the after document's whitespace is still its
-            // text (it matters in <pre> and between elements); the before document's is gone.
-            return tag === 'ins' ? val : '';
-        }, function(openingTag){
-            var dataAttrs = ' data-diff-node="' + tag + '"';
-            dataAttrs += ' data-' + dataPrefix + 'operation-index="' + opIndex + '"';
-
-            // A function, so that '$' in the inserted text is never a replacement pattern.
-            return openingTag.replace(/>\s*$/, function(end){
-                return dataAttrs + end;
-            });
+        return someStartTag(string, function(tag){
+            return ACTIVE_TAG_NAMES.has(tag.name);
         });
     }
 
     /**
-     * OPS.equal/insert/delete/replace are functions that render an operation into
-     * HTML content.
+     * Reads the name of the start tag a token begins with.
      *
-     * @param {Object} op The operation that applies to a prticular list of tokens. Has the
-     *      following keys:
-     *      - {string} action One of ['replace', 'insert', 'delete', 'equal'].
-     *      - {number} startInBefore The beginning of the range in the list of before tokens.
-     *      - {number} endInBefore The end of the range in the list of before tokens.
-     *      - {number} startInAfter The beginning of the range in the list of after tokens.
-     *      - {number} endInAfter The end of the range in the list of after tokens.
-     * @param {Array.<string>} beforeTokens The before list of tokens.
-     * @param {Array.<string>} afterTokens The after list of tokens.
-     * @param {number} opIndex The index into the list of operations that identifies the change to
-     *      be rendered. This is used to mark wrapped HTML as part of the same operation.
-     * @param {string} dataPrefix The validated prefix to use in data attributes, or ''.
-     * @param {string} className The escaped class name to include in the wrapper tag, or ''.
-     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
+     * @param {string} string The token's string.
      *
-     * @return {string} The rendering of that operation.
+     * @return {string|null} The lower-case name, or null if the token does not begin with a
+     *    start tag.
      */
-    var OPS = {
-        'equal': function(op, beforeTokens, afterTokens, opIndex, dataPrefix, className){
-            var tokens = afterTokens.slice(op.startInAfter, op.endInAfter + 1);
-            return tokens.reduce(function(prev, curr){
-                return prev + curr.string;
-            }, '');
-        },
-        'insert': function(op, beforeTokens, afterTokens, opIndex, dataPrefix, className,
-                atomicTagNames){
-            var tokens = afterTokens.slice(op.startInAfter, op.endInAfter + 1);
-            var val = tokens.map(function(token){
-                return token.string;
-            });
-            return wrap('ins', val, opIndex, dataPrefix, className, atomicTagNames);
-        },
-        'delete': function(op, beforeTokens, afterTokens, opIndex, dataPrefix, className,
-                atomicTagNames){
-            var tokens = beforeTokens.slice(op.startInBefore, op.endInBefore + 1);
-            var val = tokens.map(function(token){
-                return token.string;
-            });
-            return wrap('del', val, opIndex, dataPrefix, className, atomicTagNames);
-        },
-        'replace': function(){
-            return OPS['delete'].apply(null, arguments) + OPS['insert'].apply(null, arguments);
+    function leadingStartTagName(string){
+        if (string[0] !== '<' || !isASCIILetter(string.charAt(1))){
+            return null;
         }
-    };
+        return asciiLowerCase(string.slice(1, endOfTagName(string, 1)));
+    }
+
+    /**
+     * Checks whether a token is a whole head element (the default atomic list makes head one
+     * token), as opposed to a head start tag on its own.
+     *
+     * @param {Object} token The token.
+     *
+     * @return {boolean} True for a whole head element.
+     */
+    function isWholeHead(token){
+        return !token.unterminated && leadingStartTagName(token.string) === HEAD_TAG_NAME &&
+            readTag(token.string) === null;
+    }
+
+    /**
+     * Rewrites the start tag a token begins with: adds attributes before its end ('>', or the
+     * '/' of a self-closing '/>'), and, for an element emitted as deleted, renames every `id`
+     * attribute to DELETED_ID_ATTRIBUTE.
+     *
+     * @param {string} string The token's string; it begins with a complete start tag.
+     * @param {string} addedAttributes The attributes to add, each with a space before it, or ''.
+     * @param {boolean} renamesIds Whether to rename id attributes.
+     *
+     * @return {string} The token's string with its start tag rewritten.
+     */
+    function rewriteStartTag(string, addedAttributes, renamesIds){
+        var startTag = parseStartTag(string);
+        var insertAt = startTag.end - (startTag.selfClosing ? 2 : 1);
+        var result = string.slice(0, insertAt) + addedAttributes + string.slice(insertAt);
+        if (renamesIds){
+            // From the last, so that the earlier positions still hold; all are before insertAt.
+            for (var index = startTag.attributes.length - 1; index >= 0; index--){
+                var attribute = startTag.attributes[index];
+                if (attribute.name === 'id'){
+                    result = result.slice(0, attribute.nameStart) + DELETED_ID_ATTRIBUTE +
+                        result.slice(attribute.nameEnd);
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Renders one side of a change: the deleted tokens of the before document ('del') or the
+     * inserted tokens of the after document ('ins'). A change is balanced (see
+     * balanceOperations), so every start tag whose element is in it has its end tag in it.
+     *
+     * - Runs of text, void elements and whole (atomic) elements are wrapped in <del> or <ins>;
+     *   a run of whitespace alone is not marked, and only the after document's is kept (5.1).
+     * - The start tag of an element that is in the change as a whole gets data-diff-node and the
+     *   operation index; its content is rendered the same way. Wrapping such an element was
+     *   invalid where its parent restricts content (`<del>` around an li or a td).
+     * - Void elements whose parents restrict content get the attributes instead of a wrapper
+     *   (see ATTRIBUTE_MARKED_VOID_TAG_NAMES).
+     * - An end tag HTML implies (an implied token) is written out: what the rendering puts after
+     *   it, such as the other side of the change, must not land inside the element.
+     * - A deleted active element, or a deleted whole element holding one, is emitted inside
+     *   `<template data-diff-node="del">`, where it is inert: a deleted style sheet in a <del>
+     *   still styled the page.
+     * - A whole head: see render.
+     * - In elements emitted as deleted, `id` becomes data-diff-deleted-id.
+     * - Any other tag (an end tag, a tag without a partner in its document) is emitted as is.
+     *
+     * @param {string} side 'del' or 'ins'.
+     * @param {Array.<Object>} tokens The tokens of that side's document.
+     * @param {number} start The index of the change's first token.
+     * @param {number} end The index of the change's last token.
+     * @param {Object} structure The document's structure from readStructure.
+     * @param {number} opIndex The operation's index.
+     * @param {Object} context The call's rendering context, see render.
+     *
+     * @return {string} The rendering.
+     */
+    function renderChange(side, tokens, start, end, structure, opIndex, context){
+        var isDeleted = side === 'del';
+        var operationIndex = ' ' + context.operationIndexAttribute + '="' + opIndex + '"';
+        var wrapperStart = '<' + side + operationIndex +
+            (context.className ? ' class="' + context.className + '"' : '') + '>';
+        var output = '';
+        var wrapped = '';
+
+        function endWrapped(){
+            if (wrapped.trim()){
+                output += wrapperStart + wrapped + '</' + side + '>';
+            } else if (!isDeleted){
+                // Whitespace alone gets no marker, but the after document's whitespace is still
+                // its text (it matters in <pre> and between elements); the before document's is
+                // gone.
+                output += wrapped;
+            }
+            wrapped = '';
+        }
+        function emit(string){
+            endWrapped();
+            output += string;
+        }
+        function marked(string, kind){
+            return rewriteStartTag(string, ' ' + DIFF_NODE_ATTRIBUTE + '="' + kind + '"' +
+                operationIndex, isDeleted);
+        }
+        function inert(string){
+            return '<template ' + DIFF_NODE_ATTRIBUTE + '="del"' + operationIndex + '>' + string +
+                '</template>';
+        }
+
+        for (var index = start; index <= end; index++){
+            var token = tokens[index];
+            var string = token.string;
+            var role = structure.roles[index];
+            if (token.implied){
+                emit('</' + token.key.slice(2, -1) + '>');
+            } else if (isWholeHead(token)){
+                if (!isDeleted){
+                    emit(marked(string, context.headChanged ? 'changed' : 'ins'));
+                } else if (!context.headChanged){
+                    emit(inert(string));
+                }
+            } else if (isDeleted && holdsActiveElement(string)){
+                emit(inert(string));
+            } else if (role === TagRole.start){
+                var partner = structure.partners[index];
+                emit(partner > index && partner <= end ? marked(string, side) : string);
+            } else if (role === TagRole.end){
+                emit(string);
+            } else if (role === TagRole.complete &&
+                    ATTRIBUTE_MARKED_VOID_TAG_NAMES.has(leadingStartTagName(string))){
+                emit(marked(string, side));
+            } else {
+                var name = leadingStartTagName(string);
+                wrapped += isDeleted && name !== null && /id/i.test(string) ?
+                    rewriteStartTag(string, '', true) : string;
+            }
+        }
+        endWrapped();
+        return output;
+    }
 
     /**
      * Renders a list of operations into HTML content. The result is the combined version
@@ -2416,39 +2848,98 @@
      *      tag names the tokens were made with; null or undefined selects the default list.
      *
      * @return {string} The rendering of the list of operations.
+     * @throws {TypeError} If an option is invalid, or a token's start tag carries a reserved
+     *      attribute (see rejectReservedAttributes).
      */
     function renderOperations(beforeTokens, afterTokens, operations, dataPrefix, className,
             atomicTags){
-        return render(beforeTokens, afterTokens, operations, validatedDataPrefix(dataPrefix),
-            escapedClassName(className), parseAtomicTags(atomicTags));
+        var prefix = validatedDataPrefix(dataPrefix);
+        var escapedClass = escapedClassName(className);
+        parseAtomicTags(atomicTags);
+        [beforeTokens, afterTokens].forEach(function(tokens){
+            rejectReservedAttributes(tokens.map(function(token){
+                return token.string;
+            }).join(''), operationIndexAttributeName(prefix));
+        });
+        return render(beforeTokens, afterTokens, operations, prefix, escapedClass);
     }
 
     /**
      * Renders a list of operations with already validated options, so that diff validates the
      * caller's options once, before any work.
      *
+     * Equal operations emit the after document's tokens. A change emits its deleted side, then
+     * its inserted side (see renderChange). A changed head is shown once: the browser keeps one
+     * head, and moved a second one, deleted style sheets included, into the body. So when both
+     * documents' heads are in changes, the before head is left out and the after head is
+     * emitted with data-diff-node="changed"; a head only deleted is inert, a head only inserted
+     * is marked "ins" on its start tag.
+     *
      * @param {Array.<Object>} beforeTokens The before list of tokens.
      * @param {Array.<Object>} afterTokens The after list of tokens.
      * @param {Array.<Object>} operations The list of operations, see renderOperations.
      * @param {string} dataPrefix The validated data attribute prefix, or ''.
      * @param {string} className The escaped class name, or ''.
-     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
      *
      * @return {string} The rendering of the list of operations.
      */
-    function render(beforeTokens, afterTokens, operations, dataPrefix, className, atomicTagNames){
+    function render(beforeTokens, afterTokens, operations, dataPrefix, className){
         var lastBefore = beforeTokens[beforeTokens.length - 1];
         var lastAfter = afterTokens[afterTokens.length - 1];
         var heldBefore = lastBefore && lastBefore.unterminated ? lastBefore : null;
         var heldAfter = lastAfter && lastAfter.unterminated ? lastAfter : null;
-        var renderedBefore = heldBefore ? beforeTokens.slice(0, -1) : beforeTokens;
-        var renderedAfter = heldAfter ? afterTokens.slice(0, -1) : afterTokens;
-        var rendering = operations.reduce(function(rendering, op, index){
-            return rendering + OPS[op.action](op, renderedBefore, renderedAfter, index, dataPrefix,
-                    className, atomicTagNames);
-        }, '');
+        var beforeEnd = beforeTokens.length - (heldBefore ? 1 : 0);
+        var afterEnd = afterTokens.length - (heldAfter ? 1 : 0);
+        var beforeStructure = readStructure(beforeTokens);
+        var afterStructure = readStructure(afterTokens);
+
+        function hasChangedHead(tokens, start, end){
+            for (var index = start; index <= end; index++){
+                if (isWholeHead(tokens[index])){
+                    return true;
+                }
+            }
+            return false;
+        }
+        var beforeHeadChanged = false;
+        var afterHeadChanged = false;
+        operations.forEach(function(op){
+            if (op.action === 'delete' || op.action === 'replace'){
+                beforeHeadChanged = beforeHeadChanged ||
+                    hasChangedHead(beforeTokens, op.startInBefore, op.endInBefore);
+            }
+            if (op.action === 'insert' || op.action === 'replace'){
+                afterHeadChanged = afterHeadChanged ||
+                    hasChangedHead(afterTokens, op.startInAfter, op.endInAfter);
+            }
+        });
+        var context = {
+            operationIndexAttribute: operationIndexAttributeName(dataPrefix),
+            className: className,
+            headChanged: beforeHeadChanged && afterHeadChanged
+        };
+
+        var rendering = operations.map(function(op, index){
+            var parts = '';
+            if (op.action === 'equal'){
+                for (var position = op.startInAfter; position <= op.endInAfter &&
+                        position < afterEnd; position++){
+                    parts += afterTokens[position].string;
+                }
+                return parts;
+            }
+            if (op.action !== 'insert'){
+                parts += renderChange('del', beforeTokens, op.startInBefore,
+                    Math.min(op.endInBefore, beforeEnd - 1), beforeStructure, index, context);
+            }
+            if (op.action !== 'delete'){
+                parts += renderChange('ins', afterTokens, op.startInAfter,
+                    Math.min(op.endInAfter, afterEnd - 1), afterStructure, index, context);
+            }
+            return parts;
+        }).join('');
         return rendering + unterminatedEnding(heldBefore, heldAfter, beforeTokens.length - 1,
-            operations);
+            operations, context);
     }
 
     /**
@@ -2458,31 +2949,43 @@
      * attribute could close its open attribute value and turn the text after it into live
      * markup, and an unclosed comment or raw text element would hide the rest of the diff. So
      * the token is never wrapped and is emitted last, and at most one is emitted: the after
-     * document's, or else the deleted before document's. Neither shows anything in a browser
-     * (the input ends inside it), so dropping the before document's when both exist hides
-     * nothing.
+     * document's, or else the deleted before document's. A deleted unterminated script or style
+     * would still act on the page, so it is emitted inside an inert template, left open:
+     * nothing may follow it. The others show nothing in a browser (the input ends inside them),
+     * so dropping the before document's when both exist hides nothing.
      *
      * @param {Object|null} heldBefore The before document's unterminated last token, or null.
      * @param {Object|null} heldAfter The after document's unterminated last token, or null.
      * @param {number} lastBeforeIndex The index of the before document's last token.
      * @param {Array.<Object>} operations The operations.
+     * @param {Object} context The call's rendering context, see render.
      *
      * @return {string} The text to end the rendering with.
      */
-    function unterminatedEnding(heldBefore, heldAfter, lastBeforeIndex, operations){
+    function unterminatedEnding(heldBefore, heldAfter, lastBeforeIndex, operations, context){
         if (heldAfter){
             return heldAfter.string;
         }
         if (!heldBefore){
             return '';
         }
+        var opIndex = -1;
+        operations.forEach(function(op, index){
+            if (op.action !== 'insert' && op.startInBefore <= lastBeforeIndex &&
+                    lastBeforeIndex <= op.endInBefore){
+                opIndex = index;
+            }
+        });
         // Equal operations render the after document's tokens: an unterminated before token
         // matched with an after token is already rendered as that token.
-        var isMatched = operations.some(function(op){
-            return op.action === 'equal' && op.startInBefore <= lastBeforeIndex &&
-                lastBeforeIndex <= op.endInBefore;
-        });
-        return isMatched ? '' : heldBefore.string;
+        if (opIndex !== -1 && operations[opIndex].action === 'equal'){
+            return '';
+        }
+        if (opIndex !== -1 && holdsActiveElement(heldBefore.string)){
+            return '<template ' + DIFF_NODE_ATTRIBUTE + '="del" ' +
+                context.operationIndexAttribute + '="' + opIndex + '">' + heldBefore.string;
+        }
+        return heldBefore.string;
     }
 
     /**
@@ -2504,20 +3007,27 @@
      *     The list applies to this call only.
      *
      * @return {string} The combined HTML content with differences wrapped in <ins> and <del> tags.
-     * @throws {TypeError} If className, dataPrefix or atomicTags is invalid.
+     * @throws {TypeError} If className, dataPrefix or atomicTags is invalid, or if a start tag in
+     *     either document carries an attribute the diff adds itself: data-diff-node,
+     *     data-diff-deleted-id or the operation index attribute of this call.
      */
     function diff(before, after, className, dataPrefix, atomicTags){
         // Validate first, so that an invalid option fails the same way whatever the inputs.
         var escapedClass = escapedClassName(className);
         var prefix = validatedDataPrefix(dataPrefix);
         var atomicTagNames = parseAtomicTags(atomicTags);
+        // Before the shortcut, so that such input fails the same way whether or not it changed.
+        rejectReservedAttributes(before, operationIndexAttributeName(prefix));
+        if (after !== before){
+            rejectReservedAttributes(after, operationIndexAttributeName(prefix));
+        }
 
         if (before === after) return before;
 
         before = tokenize(before, atomicTagNames);
         after = tokenize(after, atomicTagNames);
         var ops = calculateOperations(before, after);
-        return render(before, after, ops, prefix, escapedClass, atomicTagNames);
+        return render(before, after, ops, prefix, escapedClass);
     }
 
     diff.htmlToTokens = htmlToTokens;

@@ -13,7 +13,15 @@ throw. Details and measurements: README, *Changes from node-htmldiff 0.9.4*, and
   `className` is HTML-escaped; `dataPrefix` accepts letters, digits and hyphens; `atomicTags` is
   a comma separated list of tag names and is never used as a regular expression.
 - Links are compared by `href` presence and value plus their content (text with character
-  references decoded and whitespace collapsed; inner markup verbatim; comments ignored).
+  references decoded and whitespace runs compared as one space, not trimmed; inner markup
+  verbatim; comments ignored). Whitespace counts in script, style, textarea, xmp and pre content.
+- An input start tag carrying `data-diff-node`, `data-diff-deleted-id` or the call's operation
+  index attribute throws `TypeError`.
+- `htmlToTokens` includes a token with no text (`implied: true`) for each end tag HTML implies.
+- A changed head is emitted once, as the new head with `data-diff-node="changed"`; deleted
+  active elements (`style`, `script`, `link`, `meta`, `base`) are emitted inside an inert
+  `<template data-diff-node="del">`; `col`, `source`, `track`, `param`, `area` are marked by
+  attribute; in deleted elements `id` becomes `data-diff-deleted-id`.
 - Word tokens follow Unicode: letters, digits and combining marks of every script, iterated by
   code point.
 - `textarea` is atomic by default; the default list is

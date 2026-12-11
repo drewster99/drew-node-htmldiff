@@ -10,8 +10,32 @@ var FOREIGN_ELEMENT_NAMES = ['svg', 'math'];
 var TAG_START = /<(\/?)([A-Za-z][^\s\/>]*)/y;
 var INSERTED_OR_DELETED_TEXT = /^<(ins|del) data-operation-index="\d+">$/;
 var END_OF_INSERTED_OR_DELETED_TEXT = /^<\/(ins|del)>$/;
-var CHANGED_ELEMENT = / data-diff-node="(ins|del)" data-operation-index="\d+"/;
+var CHANGED_ELEMENT = / data-diff-node="(ins|del|changed)" data-operation-index="\d+"/;
 var ELEMENT_TAG = /^<(\/?)([A-Za-z][^\s\/>]*)/;
+
+// HTML's optional end tags ("Optional tags" in the HTML standard): for each element whose end tag
+// may be omitted, the start tags that end it when they follow it. Every one of these may also end
+// with its parent (a p only when its parent is not one of P_PARENTS_KEEPING_IT_OPEN).
+var CLOSED_BY_START_TAGS = {
+    li: ['li'],
+    dt: ['dt', 'dd'],
+    dd: ['dd', 'dt'],
+    p: ['address', 'article', 'aside', 'blockquote', 'details', 'dialog', 'div', 'dl',
+        'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'header', 'hgroup', 'hr', 'main', 'menu', 'nav', 'ol', 'p', 'pre', 'search', 'section',
+        'table', 'ul'],
+    rt: ['rt', 'rp'],
+    rp: ['rt', 'rp'],
+    optgroup: ['optgroup', 'hr'],
+    option: ['option', 'optgroup', 'hr'],
+    thead: ['tbody', 'tfoot'],
+    tbody: ['tbody', 'tfoot'],
+    tfoot: [],
+    tr: ['tr'],
+    td: ['td', 'th'],
+    th: ['td', 'th']
+};
+var P_PARENTS_KEEPING_IT_OPEN = ['a', 'audio', 'del', 'ins', 'map', 'noscript', 'video'];
 
 /** Lower-cases ASCII letters only, as HTML folds tag names. */
 function asciiLowerCase(text){
@@ -78,7 +102,10 @@ function readTagAttributes(html, position){
     return null;
 }
 
-/** Whether a whole token is a start tag that ends in the self-closing "/>". */
+/**
+ * Whether a whole token is a start tag that ends in the self-closing "/>". Since 8B the slash
+ * makes only foreign (svg, math) elements complete; see isCompleteStartTag.
+ */
 function isSelfClosingTag(string){
     var tag = ELEMENT_TAG.exec(string);
     var read = tag && tag[1] !== '/' && readTagAttributes(string, tag[0].length);
@@ -86,21 +113,107 @@ function isSelfClosingTag(string){
 }
 
 /**
- * Lists where the element tags of an HTML string are not properly nested: an end tag that does
- * not close the innermost open element, or an element never closed. Written independently of
- * the library's tokenizer, so that the library cannot vouch for its own output. Comments,
- * `<!…>` and `<?…>` markup are skipped; void elements and tags ending in `/>` are complete;
- * the content of raw text elements (script, style, …) is skipped to their end tag; a `>`
- * inside a quoted attribute value does not end a tag.
- *
- * @param {string} html The HTML to check.
- *
- * @return {Array.<string>} One message per problem; empty if properly nested.
+ * Whether a start tag needs no end tag: a void element, or a self-closing tag in foreign content
+ * (or of svg or math themselves). HTML ignores the "/" of `<div/>`: it is a start tag.
  */
-function nestingErrors(html){
+function isCompleteStartTag(name, selfClosing, inForeignContent){
+    return VOID_ELEMENT_NAMES.indexOf(name) !== -1 ||
+        (selfClosing && (inForeignContent || FOREIGN_ELEMENT_NAMES.indexOf(name) !== -1));
+}
+
+/**
+ * Reads the element structure of an HTML string the way HTML's optional end tag rules do,
+ * written independently of the library's tokenizer and pairing, so that the library cannot vouch
+ * for its own output. Comments, `<!…>` and `<?…>` markup are skipped; void elements and
+ * self-closing foreign tags are complete; the content of raw text elements (script, style, …)
+ * is skipped to their end tag; a `>` inside a quoted attribute value does not end a tag. An end
+ * that HTML implies (an `li` before the next `li` or before `</ul>`, a `p` before a `div`, …) is
+ * recorded where it falls.
+ *
+ * @return {{errors: Array.<string>, impliedEnds: Array.<{at: number, name: string}>}} One message
+ *    per nesting problem (an end tag that does not close the innermost open element, once implied
+ *    ends are applied; an element never closed), and every implied end, in document order.
+ */
+function readElements(html){
     var errors = [];
+    var impliedEnds = [];
     var open = [];
+
+    function inForeignContent(){
+        return open.length > 0 && open[open.length - 1].foreign;
+    }
+    // Whether the open element at `index` may end because its parent ends.
+    function mayEndWithParent(index){
+        var element = open[index];
+        if (element.foreign || !CLOSED_BY_START_TAGS.hasOwnProperty(element.name) &&
+                element.name !== 'colgroup'){
+            return false;
+        }
+        if (element.name === 'p' && index > 0){
+            var parent = open[index - 1].name;
+            return P_PARENTS_KEEPING_IT_OPEN.indexOf(parent) === -1 && parent.indexOf('-') === -1;
+        }
+        return true;
+    }
+    function isClosedByStartTag(element, name){
+        if (element.foreign){
+            return false;
+        }
+        if (element.name === 'colgroup'){
+            return name !== 'col' && name !== 'template';
+        }
+        var closers = CLOSED_BY_START_TAGS[element.name];
+        return !!closers && closers.indexOf(name) !== -1;
+    }
+    function closeDownTo(depth, at){
+        while (open.length > depth){
+            impliedEnds.push({at: at, name: open.pop().name});
+        }
+    }
+    function startTag(name, at){
+        if (inForeignContent()){
+            return;
+        }
+        // The deepest element this start tag ends, reached only through elements that may end
+        // with their parent.
+        var target = -1;
+        for (var index = open.length - 1; index >= 0; index--){
+            if (isClosedByStartTag(open[index], name)){
+                target = index;
+            }
+            if (!mayEndWithParent(index)){
+                break;
+            }
+        }
+        if (target !== -1){
+            closeDownTo(target, at);
+        }
+    }
+    function endTag(name, at){
+        var index = open.length - 1;
+        while (index >= 0 && open[index].name !== name){
+            index--;
+        }
+        if (index === -1){
+            errors.push('</' + name + '> at ' + at + ' closes nothing');
+            return;
+        }
+        // Elements left open inside it end here: implied where HTML allows it, otherwise a
+        // nesting error.
+        while (open.length > index + 1){
+            if (mayEndWithParent(open.length - 1)){
+                impliedEnds.push({at: at, name: open.pop().name});
+            } else {
+                var unclosed = open.pop();
+                errors.push('</' + name + '> at ' + at + ' closes <' + unclosed.name +
+                    '> from ' + unclosed.at);
+            }
+        }
+        open.pop();
+    }
+
     var index = 0;
+    var end = html.length;
     while (index < html.length){
         var lt = html.indexOf('<', index);
         if (lt === -1){
@@ -111,10 +224,7 @@ function nestingErrors(html){
             index = commentEnd === -1 ? html.length : commentEnd + 3;
             continue;
         }
-        var inForeignContent = open.some(function(element){
-            return FOREIGN_ELEMENT_NAMES.indexOf(element.name) !== -1;
-        });
-        if (inForeignContent && html.startsWith('<![CDATA[', lt)){
+        if (inForeignContent() && html.startsWith('<![CDATA[', lt)){
             var cdataEnd = html.indexOf(']]>', lt + 9);
             index = cdataEnd === -1 ? html.length : cdataEnd + 3;
             continue;
@@ -133,37 +243,70 @@ function nestingErrors(html){
         var read = readTagAttributes(html, TAG_START.lastIndex);
         if (!read){
             errors.push('unterminated tag at ' + lt);
+            end = lt;
             break;
         }
         index = read.end;
         var name = asciiLowerCase(tag[2]);
-        var selfClosing = read.selfClosing;
         if (tag[1] === '/'){
-            var innermost = open.pop();
-            if (!innermost || innermost.name !== name){
-                errors.push('</' + name + '> at ' + lt + ' closes ' +
-                    (innermost ? '<' + innermost.name + '> from ' + innermost.at : 'nothing'));
-                if (innermost){
-                    open.push(innermost);
-                }
-            }
-        } else if (selfClosing || VOID_ELEMENT_NAMES.indexOf(name) !== -1){
+            endTag(name, lt);
             continue;
-        } else if (RAW_TEXT_ELEMENT_NAMES.indexOf(name) !== -1){
+        }
+        startTag(name, lt);
+        var foreign = inForeignContent();
+        if (isCompleteStartTag(name, read.selfClosing, foreign)){
+            continue;
+        }
+        if (!foreign && RAW_TEXT_ELEMENT_NAMES.indexOf(name) !== -1){
             var close = asciiLowerCase(html).indexOf('</' + name, index);
             if (close === -1){
                 errors.push('<' + name + '> at ' + lt + ' never closed');
+                end = lt;
                 break;
             }
             index = html.indexOf('>', close) + 1;
+            continue;
+        }
+        open.push({name: name, at: lt,
+            foreign: foreign || FOREIGN_ELEMENT_NAMES.indexOf(name) !== -1});
+    }
+    while (open.length){
+        if (mayEndWithParent(open.length - 1)){
+            impliedEnds.push({at: end, name: open.pop().name});
         } else {
-            open.push({name: name, at: lt});
+            var element = open.pop();
+            errors.push('<' + element.name + '> at ' + element.at + ' never closed');
         }
     }
-    open.forEach(function(element){
-        errors.push('<' + element.name + '> at ' + element.at + ' never closed');
+    return {errors: errors, impliedEnds: impliedEnds};
+}
+
+/**
+ * Lists where the element tags of an HTML string are not properly nested: an end tag that does
+ * not close the innermost open element (after the ends HTML implies), or an element never
+ * closed. See readElements.
+ *
+ * @param {string} html The HTML to check.
+ *
+ * @return {Array.<string>} One message per problem; empty if properly nested.
+ */
+function nestingErrors(html){
+    return readElements(html).errors;
+}
+
+/**
+ * The HTML with every end tag HTML implies written out, so that two spellings of one element
+ * structure (`<ul><li>a</ul>` and `<ul><li>a</li></ul>`) compare equal.
+ */
+function explicitEndTags(html){
+    var parts = [];
+    var position = 0;
+    readElements(html).impliedEnds.forEach(function(implied){
+        parts.push(html.slice(position, implied.at), '</' + implied.name + '>');
+        position = implied.at;
     });
-    return errors;
+    parts.push(html.slice(position));
+    return parts.join('');
 }
 
 /**
@@ -178,8 +321,12 @@ function readable(html, atomicTags){
 
 /**
  * Rebuilds one side from a diff: drops the other side's <ins>/<del> elements and the
- * elements marked with its data-diff-node (start tag to paired end tag, with content),
- * unwraps this side's markers and removes the data-diff-node attributes.
+ * elements marked with its data-diff-node (start tag to paired end tag, with content; a void
+ * element alone), unwraps this side's markers and removes the data-diff-node attributes. Since
+ * 8B: a deleted active element is inside `<template data-diff-node="del">`, unwrapped for the
+ * old side; a deleted element's `id` is `data-diff-deleted-id`, renamed back for the old side;
+ * a changed head (`data-diff-node="changed"`) is the new head, kept on both sides (the old head
+ * is not in the diff).
  *
  * @param {string} output The diff.
  * @param {string} side 'before' or 'after'.
@@ -193,6 +340,9 @@ function reconstruct(output, side, atomicTags){
         return token.string;
     });
     var kept = [];
+    // Depths at which an unwrapped template's end tag is to be dropped.
+    var unwrappedTemplates = [];
+    var templateDepth = 0;
     for (var i = 0; i < strings.length; i++){
         var string = strings[i];
         var marker = INSERTED_OR_DELETED_TEXT.exec(string);
@@ -200,27 +350,64 @@ function reconstruct(output, side, atomicTags){
             if (marker[1] === dropped){
                 do {
                     i++;
-                } while (!END_OF_INSERTED_OR_DELETED_TEXT.test(strings[i]));
+                } while (i < strings.length && !END_OF_INSERTED_OR_DELETED_TEXT.test(strings[i]));
             }
             continue;
         }
         if (END_OF_INSERTED_OR_DELETED_TEXT.test(string)){
             continue;
         }
+        var tag = ELEMENT_TAG.exec(string);
+        var tagName = tag && asciiLowerCase(tag[2]);
+        if (tagName === 'template'){
+            if (tag[1] === '/'){
+                if (unwrappedTemplates.length &&
+                        unwrappedTemplates[unwrappedTemplates.length - 1] === templateDepth){
+                    unwrappedTemplates.pop();
+                    templateDepth--;
+                    continue;
+                }
+                templateDepth--;
+            } else {
+                templateDepth++;
+            }
+        }
         var changed = CHANGED_ELEMENT.exec(string);
         if (changed && changed[1] === dropped){
-            var name = asciiLowerCase(ELEMENT_TAG.exec(string)[2]);
-            var depth = 1;
-            while (depth){
-                i++;
-                var tag = ELEMENT_TAG.exec(strings[i]);
-                if (tag && asciiLowerCase(tag[2]) === name && !isSelfClosingTag(strings[i].trim())){
-                    depth += tag[1] === '/' ? -1 : 1;
+            var name = tagName;
+            var read = readTagAttributes(string, tag[0].length);
+            if (!isCompleteStartTag(name, !!read && read.selfClosing, false)){
+                var depth = 1;
+                while (depth && i + 1 < strings.length){
+                    i++;
+                    var inner = ELEMENT_TAG.exec(strings[i]);
+                    if (inner && asciiLowerCase(inner[2]) === name &&
+                            !(isSelfClosingTag(strings[i].trim()) &&
+                                FOREIGN_ELEMENT_NAMES.indexOf(name) !== -1)){
+                        depth += inner[1] === '/' ? -1 : 1;
+                    }
                 }
+            }
+            if (name === 'template'){
+                templateDepth--;
             }
             continue;
         }
-        kept.push(changed ? string.replace(CHANGED_ELEMENT, '') : string);
+        if (changed && tagName === 'template' && changed[1] === 'del'){
+            // The old side's active element, made inert by the template: unwrap it.
+            unwrappedTemplates.push(templateDepth);
+            continue;
+        }
+        if (changed){
+            string = string.replace(CHANGED_ELEMENT, '');
+        }
+        if (side === 'before' && tag && tag[1] !== '/'){
+            var startTagRead = readTagAttributes(string, tag[0].length);
+            var startTagEnd = startTagRead ? startTagRead.end : string.length;
+            string = string.slice(0, startTagEnd).replace(/(\s)data-diff-deleted-id(?=[\s=\/>])/g,
+                '$1id') + string.slice(startTagEnd);
+        }
+        kept.push(string);
     }
     return kept.join('');
 }
@@ -263,15 +450,16 @@ function keysWithoutUnpairedTags(html, atomicTags){
     });
     var open = [];
     tokens.forEach(function(token, index){
-        var string = token.string.trim();
+        // Since 8B an end tag that HTML implies is a token of its own, with no text.
+        var string = token.implied ? token.key : token.string.trim();
         var tag = ELEMENT_TAG.exec(string);
         if (!tag || string[string.length - 1] !== '>'){
             return;
         }
         var name = asciiLowerCase(tag[2]);
         if (tag[1] !== '/'){
-            if (atomicNames.indexOf(name) === -1 && VOID_ELEMENT_NAMES.indexOf(name) === -1 &&
-                    !isSelfClosingTag(string)){
+            if (atomicNames.indexOf(name) === -1 &&
+                    !isCompleteStartTag(name, isSelfClosingTag(string), false)){
                 open.push({name: name, index: index});
             } else {
                 paired[index] = true;
@@ -288,7 +476,8 @@ function keysWithoutUnpairedTags(html, atomicTags){
         }
     });
     return tokens.filter(function(token, index){
-        return token.key !== ' ' && (paired[index] || !ELEMENT_TAG.test(token.string.trim()));
+        return token.key !== ' ' && (paired[index] ||
+            (!token.implied && !ELEMENT_TAG.test(token.string.trim())));
     }).map(function(token){
         return token.key;
     }).join('');
@@ -296,8 +485,9 @@ function keysWithoutUnpairedTags(html, atomicTags){
 
 /**
  * Checks that both documents can be rebuilt from their diff, structure included, and that the
- * diff is properly nested. When both documents are properly nested: the after document exactly,
- * and the before document's keys without whitespace. These are the documented losses: comments
+ * diff is properly nested. When both documents are properly nested: the after document exactly
+ * (up to the end tags HTML implies, see explicitEndTags), and the before document's keys without
+ * whitespace. These are the documented losses: comments
  * (removed by the tokenizer), the before document's spelling of unchanged tokens, and
  * whitespace only the before document has.
  *
@@ -313,7 +503,9 @@ function expectBothSidesRebuilt(before, after, atomicTags){
     var rebuiltAfter = reconstruct(output, 'after', atomicTags);
     if (nestingErrors(before).length === 0 && nestingErrors(after).length === 0){
         expect(nestingErrors(output)).to.eql([]);
-        expect(rebuiltAfter).to.equal(readable(after, atomicTags));
+        // Since 8B an element in a change has its end tag written out even where the new
+        // document leaves it to HTML to imply; that is the same element structure.
+        expect(explicitEndTags(rebuiltAfter)).to.equal(explicitEndTags(readable(after, atomicTags)));
         expect(joinedKeys(rebuiltBefore, atomicTags)).to.equal(joinedKeys(before, atomicTags));
     } else {
         expect(keysWithoutUnpairedTags(rebuiltAfter, atomicTags))
@@ -365,7 +557,9 @@ function randomDocumentPair(seed, wordCount){
 module.exports = {
     asciiLowerCase: asciiLowerCase,
     isSelfClosingTag: isSelfClosingTag,
+    isCompleteStartTag: isCompleteStartTag,
     nestingErrors: nestingErrors,
+    explicitEndTags: explicitEndTags,
     readable: readable,
     reconstruct: reconstruct,
     joinedKeys: joinedKeys,
