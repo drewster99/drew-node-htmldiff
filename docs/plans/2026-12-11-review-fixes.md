@@ -30,6 +30,10 @@ commit at the end of the phase.
 | 2.7 | Code points: emoji split into invalid UTF-16 halves; accented letters each become a token because the word class is `[\w\d#@]` (K14) | Iterate by code point; word characters are `[\p{L}\p{N}\p{M}_#@]` |
 | 2.8 | Quadratic tokenizer time: the atomic check runs on the growing tag for every character; `/--\>$/` on a growing comment; string concatenation (K2: 400 K-char `data:` image 13 s, 400 K-char comment 14 s, 80 K `<` 4.6 s) | Decide atomic/comment status once when the tag name ends; `endsWith`; build tokens from start index + `slice` |
 
+Measured (`htmlToTokens`, Node 22, before → after Phase 2): 400,000-char `data:` image
+8,754 ms → 1 ms; 400,000-char comment 8,067 ms → 0 ms; 80,000 `<` 4,665 ms → 20 ms.
+DPLA v1 → v2: `del 22 wifi dels 11`, output byte-identical to before Phase 2, 2,770 ms.
+
 ## Phase 3 — Comparison keys
 
 | # | Finding | Fix |
