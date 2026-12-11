@@ -65,44 +65,113 @@
     }
 
     /**
-     * Regular expression to check atomic tags.
+     * The tags treated as atomic when the caller supplies no list.
      * @see function diff.
      */
     // Added head and style (for style tags inside the body)
-    var defaultAtomicTagsRegExp = createAtomicTagsRegExp('iframe,object,math,svg,script,video,head,style,a');
-    var atomicTagsRegExp = defaultAtomicTagsRegExp;
+    var defaultAtomicTagNames = parseAtomicTags('iframe,object,math,svg,script,video,head,style,a');
 
     /**
-     * Creates the regular expression that recognizes the start of an atomic tag.
+     * Parses a caller-supplied list of atomic tag names into a set of lower-case names.
      *
-     * The tag name must be followed by whitespace or '>', so that the name has to match
-     * exactly: 'a' must match '<a href="…">' but not '<article>', '<aside>', '<abbr>',
-     * '<address>' or a custom element such as '<a-card>'. Tag names are matched
-     * case-insensitively, as HTML does. A self-closing form such as '<svg/>' has no content to
-     * keep together and is tokenized as an ordinary tag.
+     * The names are compared against parsed tag names and never reach a RegExp, so a caller
+     * cannot make every tag atomic with '.', match 'x-note' with 'x.note', or hang the
+     * tokenizer with a backtracking pattern. Anything that is not a plain tag name is rejected
+     * rather than ignored, so a typo cannot silently change what is compared.
      *
-     * @param {string} atomicTags Comma separated list of tag names, e.g. 'head,script,style'.
+     * @param {string|null|undefined} atomicTags Comma separated list of tag names, e.g.
+     *    'head,script,style'; null or undefined selects the default list.
      *
-     * @return {RegExp} The regular expression; its first group is the tag name.
+     * @return {Set.<string>} The lower-case tag names.
      */
-    function createAtomicTagsRegExp(atomicTags){
-        var names = atomicTags.replace(/\s*/g, '').replace(/,/g, '|');
-        return new RegExp('^<(' + names + ')(?=[\\s>])', 'i');
+    function parseAtomicTags(atomicTags){
+        if (atomicTags === null || atomicTags === undefined){
+            return defaultAtomicTagNames;
+        }
+        if (typeof atomicTags !== 'string'){
+            throw new TypeError('atomicTags must be a comma separated string of tag names, ' +
+                'null or undefined; got ' + typeof atomicTags);
+        }
+        var names = new Set();
+        atomicTags.split(',').forEach(function(name){
+            var trimmed = name.trim();
+            if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(trimmed)){
+                throw new TypeError('atomicTags must be a comma separated list of tag names ' +
+                    '(a letter followed by letters, digits or hyphens); invalid name ' +
+                    JSON.stringify(trimmed) + ' in ' + JSON.stringify(atomicTags));
+            }
+            names.add(trimmed.toLowerCase());
+        });
+        return names;
     }
-    
+
     /**
-     * Checks if the current word is the beginning of an atomic tag. An atomic tag is one whose
-     * child nodes should not be compared - the entire tag should be treated as one token. This
-     * is useful for tags where it does not make sense to insert <ins> and <del> tags.
+     * Validates the class name for the <ins> and <del> tags and escapes it for the attribute
+     * value, so that a class name cannot end the attribute and inject markup.
      *
-     * @param {string} word The characters of the current token read so far.
+     * @param {string|null|undefined} className The caller's class name; null, undefined and
+     *    the empty string mean no class attribute.
      *
-     * @return {string|null} The name of the atomic tag if the word will be an atomic tag,
-     *    null otherwise
+     * @return {string} The escaped class name, or '' for none.
      */
-    function isStartOfAtomicTag(word){
-        var result = atomicTagsRegExp.exec(word);
-        return result && result[1].toLowerCase();
+    function escapedClassName(className){
+        if (className === null || className === undefined){
+            return '';
+        }
+        if (typeof className !== 'string'){
+            throw new TypeError('className must be a string, null or undefined; got ' +
+                typeof className);
+        }
+        return className.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+            .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    /**
+     * Validates the data attribute prefix. The prefix becomes part of an attribute name, which
+     * cannot be escaped, so only characters that are safe in a name are accepted.
+     *
+     * @param {string|null|undefined} dataPrefix The caller's prefix; null, undefined and the
+     *    empty string mean no prefix.
+     *
+     * @return {string} The prefix, or '' for none.
+     */
+    function validatedDataPrefix(dataPrefix){
+        if (dataPrefix === null || dataPrefix === undefined){
+            return '';
+        }
+        if (typeof dataPrefix !== 'string' || !/^[A-Za-z0-9-]*$/.test(dataPrefix)){
+            throw new TypeError('dataPrefix must be a string of letters, digits and hyphens, ' +
+                'null or undefined; got ' + (typeof dataPrefix === 'string' ?
+                    JSON.stringify(dataPrefix) : typeof dataPrefix));
+        }
+        return dataPrefix;
+    }
+
+    /**
+     * Reads the lower-case name of the element a start tag opens.
+     *
+     * @param {string} token The token to inspect.
+     *
+     * @return {string|null} The tag name, or null if the token does not begin with a start tag.
+     */
+    function startTagName(token){
+        var match = /^<([A-Za-z][^\s\/>]*)/.exec(token);
+        return match && match[1].toLowerCase();
+    }
+
+    /**
+     * Checks if the token begins with the start tag of an atomic element. An atomic tag is one
+     * whose child nodes should not be compared - the entire tag should be treated as one token.
+     * This is useful for tags where it does not make sense to insert <ins> and <del> tags.
+     *
+     * @param {string} token The token to inspect.
+     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
+     *
+     * @return {string|null} The name of the atomic tag, or null if it is not one.
+     */
+    function isStartOfAtomicTag(token, atomicTagNames){
+        var name = startTagName(token);
+        return name && atomicTagNames.has(name) ? name : null;
     }
 
     /**
@@ -134,12 +203,14 @@
      * Checks if a token can be wrapped inside a tag.
      *
      * @param {string} token The token to check.
+     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
      *
      * @return {boolean} True if the token can be wrapped inside a tag, false otherwise.
      */
-    function isWrappable(token){
+    function isWrappable(token, atomicTagNames){
         var is_img = /^<img[\s>]/.test(token);
-        return is_img|| isntTag(token) || isStartOfAtomicTag(token) || isVoidTag(token);
+        return is_img|| isntTag(token) || !!isStartOfAtomicTag(token, atomicTagNames) ||
+            isVoidTag(token);
     }
 
     /**
@@ -185,10 +256,25 @@
      * Tokenizes a string of HTML.
      *
      * @param {string} html The string to tokenize.
+     * @param {string|null|undefined} atomicTags (Optional) Comma separated list of atomic tag
+     *    names; null or undefined selects the default list. The list applies to this call only.
      *
-     * @return {Array.<string>} The list of tokens.
+     * @return {Array.<Object>} The list of tokens.
      */
-    function htmlToTokens(html){
+    function htmlToTokens(html, atomicTags){
+        return tokenize(html, parseAtomicTags(atomicTags));
+    }
+
+    /**
+     * Tokenizes a string of HTML with an already parsed atomic tag list, so that diff parses
+     * the caller's list once for both documents.
+     *
+     * @param {string} html The string to tokenize.
+     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
+     *
+     * @return {Array.<Object>} The list of tokens.
+     */
+    function tokenize(html, atomicTagNames){
         var mode = 'char';
         var currentWord = '';
         var currentAtomicTag = '';
@@ -199,7 +285,8 @@
                 case 'tag':
                     // Include the current character: the tag name only counts as an atomic
                     // tag's name once the character after it shows that the name has ended.
-                    var atomicTag = isStartOfAtomicTag(currentWord + char);
+                    var atomicTag = /^<[A-Za-z][^\s\/>]*[\s>]$/.test(currentWord + char) &&
+                        isStartOfAtomicTag(currentWord + char, atomicTagNames);
                     if (atomicTag){
                         mode = 'atomic_tag';
                         currentAtomicTag = atomicTag;
@@ -815,11 +902,11 @@
      * TokenWrapper has a method 'combine' which allows walking over the segments to wrap them in
      * tags.
      */
-    function TokenWrapper(tokens){
+    function TokenWrapper(tokens, atomicTagNames){
         this.tokens = tokens;
         this.notes = tokens.reduce(function(data, token, index){
             data.notes.push({
-                isWrappable: isWrappable(token),
+                isWrappable: isWrappable(token, atomicTagNames),
                 insertedTag: false
             });
 
@@ -886,11 +973,12 @@
      *
      * @param {sting} tag The tag name of the wrapper tags.
      * @param {Array.<string>} content The list of tokens to wrap.
-     * @param {string} dataPrefix (Optional) The prefix to use in data attributes.
-     * @param {string} className (Optional) The class name to include in the wrapper tag.
+     * @param {string} dataPrefix The validated prefix to use in data attributes, or ''.
+     * @param {string} className The escaped class name to include in the wrapper tag, or ''.
+     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
      */
-    function wrap(tag, content, opIndex, dataPrefix, className){
-        var wrapper = new TokenWrapper(content);
+    function wrap(tag, content, opIndex, dataPrefix, className, atomicTagNames){
+        var wrapper = new TokenWrapper(content, atomicTagNames);
         dataPrefix = dataPrefix ? dataPrefix + '-' : '';
         var attrs = ' data-' + dataPrefix + 'operation-index="' + opIndex + '"';
         if (className){
@@ -911,7 +999,10 @@
             var dataAttrs = ' data-diff-node="' + tag + '"';
             dataAttrs += ' data-' + dataPrefix + 'operation-index="' + opIndex + '"';
 
-            return openingTag.replace(/>\s*$/, dataAttrs + '$&');
+            // A function, so that '$' in the inserted text is never a replacement pattern.
+            return openingTag.replace(/>\s*$/, function(end){
+                return dataAttrs + end;
+            });
         });
     }
 
@@ -930,8 +1021,9 @@
      * @param {Array.<string>} afterTokens The after list of tokens.
      * @param {number} opIndex The index into the list of operations that identifies the change to
      *      be rendered. This is used to mark wrapped HTML as part of the same operation.
-     * @param {string} dataPrefix (Optional) The prefix to use in data attributes.
-     * @param {string} className (Optional) The class name to include in the wrapper tag.
+     * @param {string} dataPrefix The validated prefix to use in data attributes, or ''.
+     * @param {string} className The escaped class name to include in the wrapper tag, or ''.
+     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
      *
      * @return {string} The rendering of that operation.
      */
@@ -942,19 +1034,21 @@
                 return prev + curr.string;
             }, '');
         },
-        'insert': function(op, beforeTokens, afterTokens, opIndex, dataPrefix, className){
+        'insert': function(op, beforeTokens, afterTokens, opIndex, dataPrefix, className,
+                atomicTagNames){
             var tokens = afterTokens.slice(op.startInAfter, op.endInAfter + 1);
             var val = tokens.map(function(token){
                 return token.string;
             });
-            return wrap('ins', val, opIndex, dataPrefix, className);
+            return wrap('ins', val, opIndex, dataPrefix, className, atomicTagNames);
         },
-        'delete': function(op, beforeTokens, afterTokens, opIndex, dataPrefix, className){
+        'delete': function(op, beforeTokens, afterTokens, opIndex, dataPrefix, className,
+                atomicTagNames){
             var tokens = beforeTokens.slice(op.startInBefore, op.endInBefore + 1);
             var val = tokens.map(function(token){
                 return token.string;
             });
-            return wrap('del', val, opIndex, dataPrefix, className);
+            return wrap('del', val, opIndex, dataPrefix, className, atomicTagNames);
         },
         'replace': function(){
             return OPS['delete'].apply(null, arguments) + OPS['insert'].apply(null, arguments);
@@ -975,15 +1069,37 @@
      *      - {number} endInBefore The end of the range in the list of before tokens.
      *      - {number} startInAfter The beginning of the range in the list of after tokens.
      *      - {number} endInAfter The end of the range in the list of after tokens.
-     * @param {string} dataPrefix (Optional) The prefix to use in data attributes.
-     * @param {string} className (Optional) The class name to include in the wrapper tag.
+     * @param {string|null|undefined} dataPrefix (Optional) The prefix to use in data attributes.
+     * @param {string|null|undefined} className (Optional) The class name to include in the
+     *      wrapper tag.
+     * @param {string|null|undefined} atomicTags (Optional) Comma separated list of the atomic
+     *      tag names the tokens were made with; null or undefined selects the default list.
      *
      * @return {string} The rendering of the list of operations.
      */
-    function renderOperations(beforeTokens, afterTokens, operations, dataPrefix, className){
+    function renderOperations(beforeTokens, afterTokens, operations, dataPrefix, className,
+            atomicTags){
+        return render(beforeTokens, afterTokens, operations, validatedDataPrefix(dataPrefix),
+            escapedClassName(className), parseAtomicTags(atomicTags));
+    }
+
+    /**
+     * Renders a list of operations with already validated options, so that diff validates the
+     * caller's options once, before any work.
+     *
+     * @param {Array.<Object>} beforeTokens The before list of tokens.
+     * @param {Array.<Object>} afterTokens The after list of tokens.
+     * @param {Array.<Object>} operations The list of operations, see renderOperations.
+     * @param {string} dataPrefix The validated data attribute prefix, or ''.
+     * @param {string} className The escaped class name, or ''.
+     * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
+     *
+     * @return {string} The rendering of the list of operations.
+     */
+    function render(beforeTokens, afterTokens, operations, dataPrefix, className, atomicTagNames){
         return operations.reduce(function(rendering, op, index){
-            return rendering + OPS[op.action](
-                    op, beforeTokens, afterTokens, index, dataPrefix, className);
+            return rendering + OPS[op.action](op, beforeTokens, afterTokens, index, dataPrefix,
+                    className, atomicTagNames);
         }, '');
     }
 
@@ -994,26 +1110,31 @@
      * @param {string} before The HTML content before the changes.
      * @param {string} after The HTML content after the changes.
      * @param {string} className (Optional) The class attribute to include in <ins> and <del> tags.
+     *      It is HTML-escaped. Null, undefined and '' mean no class.
      * @param {string} dataPrefix (Optional) The data prefix to use for data attributes. The
      *      operation index data attribute will be named `data-${dataPrefix-}operation-index`.
-     * @param {string} atomicTags (Optional) Comma separated list of atomic tag names. The 
-     *     list has to be in the form `tag1,tag2,...` e. g. `head,script,style`. If not used, 
-     *     the default list `iframe,object,math,svg,script,video,head,style` will be used.
+     *      Only letters, digits and hyphens are accepted.
+     * @param {string} atomicTags (Optional) Comma separated list of atomic tag names. The
+     *     list has to be in the form `tag1,tag2,...` e. g. `head,script,style`; each name is a
+     *     letter followed by letters, digits or hyphens, compared case-insensitively. If null or
+     *     undefined, the default list `iframe,object,math,svg,script,video,head,style,a` is used.
+     *     The list applies to this call only.
      *
      * @return {string} The combined HTML content with differences wrapped in <ins> and <del> tags.
+     * @throws {TypeError} If className, dataPrefix or atomicTags is invalid.
      */
     function diff(before, after, className, dataPrefix, atomicTags){
+        // Validate first, so that an invalid option fails the same way whatever the inputs.
+        var escapedClass = escapedClassName(className);
+        var prefix = validatedDataPrefix(dataPrefix);
+        var atomicTagNames = parseAtomicTags(atomicTags);
+
         if (before === after) return before;
 
-        // Enable user provided atomic tag list.
-        atomicTags ? 
-            (atomicTagsRegExp = createAtomicTagsRegExp(atomicTags))
-            : (atomicTagsRegExp = defaultAtomicTagsRegExp);
-
-        before = htmlToTokens(before);
-        after = htmlToTokens(after);
+        before = tokenize(before, atomicTagNames);
+        after = tokenize(after, atomicTagNames);
         var ops = calculateOperations(before, after);
-        return renderOperations(before, after, ops, dataPrefix, className);
+        return render(before, after, ops, prefix, escapedClass, atomicTagNames);
     }
 
     diff.htmlToTokens = htmlToTokens;
