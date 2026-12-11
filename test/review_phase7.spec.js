@@ -40,13 +40,15 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
             if (!tag || string[string.length - 1] !== '>'){
                 continue;
             }
-            var name = tag[2].toLowerCase();
+            // Since 8A: names fold in ASCII only, and a "/" that ends an unquoted value is not
+            // self-closing.
+            var name = structure.asciiLowerCase(tag[2]);
             if (tag[1] === '/'){
                 if (open.pop() !== name){
                     return false;
                 }
             } else if (atomicNames.indexOf(name) === -1 &&
-                    VOID_ELEMENT_NAMES.indexOf(name) === -1 && !/\/>$/.test(string)){
+                    VOID_ELEMENT_NAMES.indexOf(name) === -1 && !structure.isSelfClosingTag(string)){
                 open.push(name);
             }
         }
@@ -58,7 +60,9 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
      * is a balanced fragment on both sides (for properly nested documents).
      */
     function expectBalancedOperations(before, after, atomicTags){
-        var atomicNames = (atomicTags || DEFAULT_ATOMIC_TAGS).split(',');
+        // Since 8A, raw text elements are single tokens whatever the atomic list.
+        var atomicNames = (atomicTags || DEFAULT_ATOMIC_TAGS).split(',').concat(['script', 'style',
+            'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript']);
         var beforeTokens = diff.htmlToTokens(before, atomicTags);
         var afterTokens = diff.htmlToTokens(after, atomicTags);
         var positionInBefore = 0;
@@ -307,7 +311,18 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
             ['<p>one <em>two <b>three</b></em> four</p>',
                 '<p>one <b>two <em>three</em></b> four</p>'],
             ['<div><p>a</p><p>b</p></div><p>c</p>', '<div><p>a</p></div><p>b</p><p>c</p>'],
-            ['<p>1</p><p>2</p><p>3</p>', '<h1>1</h1><p>2</p><h2>3</h2>']
+            ['<p>1</p><p>2</p><p>3</p>', '<h1>1</h1><p>2</p><h2>3</h2>'],
+            // Phase 8A tokenizer cases.
+            ['<div data-url=/a/>A</div>', '<p>A</p>'],
+            ['<ul><li data-x=/y/>a</li></ul>', '<ul><li data-x=/y/>b</li><li>c</li></ul>'],
+            ['<p ="x>old text</p><p>y">z</p>', '<p ="x>new text</p><p>y">z</p>'],
+            ['<p>&<!--x-->copy;</p>', '<p>&<!--x-->copy;!</p>'],
+            ['<p><a href=x><script>s="</a>"; old()</script></a> z</p>',
+                '<p><a href=x><script>s="</a>"; new()</script></a> z</p>'],
+            ['<p><title>Old name</title> x</p>', '<div><title>New name</title> y</div>'],
+            ['<x-Å>a</x-Å>', '<x-å>a</x-å>'],
+            ['<P>x <B>y</b></p>', '<div>x <b>y</B></DIV>'],
+            ['<p>&copy; a</p>', '<p>© b</p>']
         ];
 
         baseline.forEach(function(testCase, index){

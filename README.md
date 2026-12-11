@@ -152,7 +152,8 @@ version because some outputs differ and invalid options now throw.
   attributes. The exceptions are a link's `href`, an image's or iframe's `src`, an object's
   `data`, and atomic elements other than links (`svg`, `math`, `video`, `script`, …), which are
   compared by their whole text.
-- **Comments are removed** from the output.
+- **Comments are removed** from the output, except a comment inside a word (`a<!-- -->b`), which
+  stays in the word's text so that the output keeps the input's bytes.
 - **Unchanged tokens are emitted in the new document's spelling**, and whitespace that only the old
   document has is not shown.
 - **The output is not sanitized.** It contains the markup of both inputs, including deleted
@@ -183,7 +184,12 @@ htmldiff takes two HTML snippets or files and marks the differences between them
 instead it will insert the appropriate tags for changed/added/deleted text nodes, single 
 tags or tag hierarchies.
 
-The module can be used as module in Node.js, with RequireJS, or even just as a script tag.
+The module can be used as module in Node.js, with RequireJS, or even just as a script tag. It
+depends on the [`entities`](https://github.com/fb55/entities) package to decode character
+references: Node.js and bundlers install and load it as a dependency, and RequireJS loads it by
+the module name `entities`. As a plain script tag, load `entities` first as the global `entities`
+(an object with `decodeHTML` and `decodeHTMLAttribute`); without it, loading htmldiff throws an
+error.
 
 ## API
 

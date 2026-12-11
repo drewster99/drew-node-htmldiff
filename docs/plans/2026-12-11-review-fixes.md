@@ -318,6 +318,67 @@ ours; no limitation is left documented-but-unfixed unless stated as a decision).
 | 8A.6 | Tag-name case folding uses Unicode lowercasing (`<x-Å>` = `<x-å>`) (C2-10) | ASCII-only case folding everywhere (names, keys, pairing) |
 | 8A.7 | Character references: only a few named references decoded; `&copy;` ≠ `©`; numeric 0x80–0x9F not remapped (C2-11) | Use the `entities` package (`decodeHTML`, `decodeHTMLAttribute`) — the library's first runtime dependency, chosen over embedding the 2,231-entry table |
 
+Result: 8A.1–8A.7 are fixed. Tests: `test/review_phase8a.spec.js` (63 cases). Before the fix 46 of
+the first 62 failed; the other 16 pin behaviour that already held and must keep holding. The 63rd
+(a word holding 50,000 comments keyed in linear time) guards a quadratic slip made and fixed
+during this phase.
+- 8A.2: `scanTag` follows the HTML tokenizer's tag states (tag name, before/after attribute name,
+  attribute name, before attribute value, double/single/unquoted value, after quoted value,
+  self-closing start tag). `readMarkupAt` (comment, CDATA, bogus comment, tag) is built on it, and
+  every consumer uses them: the tokenizer, the atomic and raw-text element scans, `parseStartTag`,
+  the link content key, and `readTag` (`isTag`, `isVoidTag`, `pairingTag`). Self-closing only when
+  `/` is read in the self-closing start tag state. `endOfTag`, the `TAG_NAME` regex and the old end
+  tag check (`</name\s*>` only) are gone: an end tag ends where `scanTag` ends it
+  (`</a title=">">`, `</title/>`). Whole-element keys find the end tag with the tokenizer's own
+  element scans.
+- 8A.1: a tag the input ends inside (unclosed quote, no `>`) is one token to the end of input.
+  Such tokens, and the other constructs that run to the end of input (raw-text element without its
+  end tag, `plaintext`, unclosed bogus comment, unclosed CDATA in svg/math), carry
+  `unterminated: true` and are keyed by their exact text. Decision (not in the table): whatever
+  follows such a token in the output is read as part of it (a quote in a later marker closes its
+  open value and turns the text after it into live markup), so `render` never wraps one and emits
+  it last, and emits at most one: the after document's, else the before document's when it was
+  deleted. Neither shows anything in a browser, so dropping the before one when both exist hides
+  nothing. Typings declare `Token.unterminated?: true`.
+- 8A.3: a word keeps the comment inside it in its `string`; `textKey` decodes each piece between
+  comments separately, so `&<!--x-->copy;` keys as the text `&copy;`. A comment after a word's last
+  character is still removed.
+- 8A.4: `RAW_TEXT_TAG_NAMES` gains `noscript`. Raw-text elements and `plaintext` are single tokens
+  whatever the atomic list (outside svg/math); an unclosed one runs to the end of input (was: start
+  tag, then text tokens). Atomic scans of HTML elements jump over raw-text children; in svg/math
+  (`<svg><title>`) children are markup. Foreign content is tracked by counting svg/math start and
+  end tags; HTML's tree-construction breakouts and the script-data escape states
+  (`<!--<script>` inside a script) are not modeled.
+- 8A.5: an unterminated comment runs to the end of input and is removed. `<![CDATA[` is a CDATA
+  section only in svg/math content; elsewhere it is a bogus comment ending at the first `>`, kept as
+  a token like `<!DOCTYPE>` and `<?…?>`. Bogus comments inside atomic scans end at their `>`. `</`
+  at the end of input is text.
+- 8A.6: `asciiLowerCase` for tag names, attribute names, keys and pairing.
+- 8A.7: `entities` `^7.0.1` (7.0.1, the latest major with a CommonJS build; 8.x and 9.x are ES
+  modules only and need Node ≥ 20.19, which would break the `engines` `>=10.0.0` promise and the
+  `pkg` node18 binaries). Text keys: `decodeHTML`, then `&`, `<`, `>` re-escaped, whitespace
+  (U+00A0 included) collapsed; attribute values: `decodeHTMLAttribute`. Loading: CommonJS
+  `require('entities')`; AMD `define(['entities'], …)`, detected by `define.amd` (so 8D.3 is done);
+  a plain script needs the global `entities` and otherwise throws an `Error` at load naming the
+  package (no fallback). README says so.
+- Existing tests changed to pin the more correct behaviour (standing permission): 2.1 an unclosed
+  quote runs to the end of input; 2.3 an unclosed `<script>` is one token (an `<svg>` case added
+  for the non-raw path); 2.4 an unterminated comment is removed, and a comment inside a word stays
+  in its string (its key, still joined, is asserted); 2.5 CDATA cases moved into svg content, an
+  unterminated CDATA is one token; 2.6 a textarea is one token when a caller list omits it;
+  `matching_baseline.json` cases 37 and 41 (the 2.4/2.5 inputs) regenerated. Test helpers made to
+  follow HTML too: `structure.js` (a quote opens only a value, state-based self-closing, ASCII
+  folding, `noscript`/`plaintext`, CDATA in svg/math, raw-text tokens treated as single tokens) and
+  Phase 7's `isBalanced`. Phase 7's structural cases gained 9 adversarial pairs; the new spec runs
+  10 through the same rebuild check.
+- Real data: DPLA v1 → v2 `del 23 wifi dels 11`, output byte-identical to before 8A, 2.0 s; every
+  token string and key of both documents is identical (no comments, no `/>`; references are only
+  `&nbsp;` and `&amp;`). The last two snapshots of every other site: tokens, keys and diffs
+  identical.
+- Tokenizer time stays linear on adversarial shapes (unclosed `<a>` and `<svg>`, raw-text children,
+  runs of `</`, long attribute names, runs of `&`, many comments inside one word): 400 K characters
+  in at most 80 ms.
+
 ### 8B — Keys and rendering structure
 | # | Finding | Fix |
 |---|---|---|

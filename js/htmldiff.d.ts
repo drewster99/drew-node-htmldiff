@@ -30,6 +30,13 @@ declare namespace diff {
         string: string;
         /** The value tokens are compared by: tokens with equal keys are the same. */
         key: string;
+        /**
+         * Present, and `true`, on a token the input ends inside (an unclosed attribute quote, a
+         * tag without `>`, a raw text element such as `<script>` without its end tag, an unclosed
+         * bogus comment or CDATA section). As in HTML, such a token runs to the end of the input;
+         * `diff` emits it last and never wraps it.
+         */
+        unterminated?: true;
     }
 
     /**
@@ -37,7 +44,8 @@ declare namespace diff {
      * @param html The HTML to tokenize.
      * @param atomicTags (Optional) Comma separated list of atomic tag names, as for `diff`. If
      * `null` or `undefined`, the default list is used. The list applies to this call only.
-     * @return The tokens, in document order. Comments are removed.
+     * @return The tokens, in document order. Comments are removed, except a comment inside a
+     * word, which stays in that word's `string` and is left out of its `key`.
      * @throws {TypeError} If `atomicTags` is invalid.
      */
     function htmlToTokens(html: string, atomicTags?: string | null): Token[];

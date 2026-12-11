@@ -5,12 +5,85 @@ var diff = require('../../js/htmldiff');
 var VOID_ELEMENT_NAMES = ['area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame',
     'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr'];
 var RAW_TEXT_ELEMENT_NAMES = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe',
-    'noembed', 'noframes'];
+    'noembed', 'noframes', 'noscript', 'plaintext'];
+var FOREIGN_ELEMENT_NAMES = ['svg', 'math'];
 var TAG_START = /<(\/?)([A-Za-z][^\s\/>]*)/y;
 var INSERTED_OR_DELETED_TEXT = /^<(ins|del) data-operation-index="\d+">$/;
 var END_OF_INSERTED_OR_DELETED_TEXT = /^<\/(ins|del)>$/;
 var CHANGED_ELEMENT = / data-diff-node="(ins|del)" data-operation-index="\d+"/;
 var ELEMENT_TAG = /^<(\/?)([A-Za-z][^\s\/>]*)/;
+
+/** Lower-cases ASCII letters only, as HTML folds tag names. */
+function asciiLowerCase(text){
+    return text.replace(/[A-Z]/g, function(letter){
+        return letter.toLowerCase();
+    });
+}
+
+function isWhitespace(character){
+    return character === ' ' || character === '\t' || character === '\n' || character === '\f' ||
+        character === '\r';
+}
+
+/**
+ * Reads the attributes of a tag from just after its name, as HTML does: a quote opens a value
+ * only right after "=" (with optional whitespace), an "=" that starts a name belongs to the
+ * name, and a "/" is self-closing only when it comes right before ">" outside a value.
+ *
+ * @return {{end: number, selfClosing: boolean}|null} The index after the ">", or null if the
+ *    tag runs to the end of the input.
+ */
+function readTagAttributes(html, position){
+    var selfClosing = false;
+    while (position < html.length){
+        var character = html[position];
+        if (character === '>'){
+            return {end: position + 1, selfClosing: selfClosing};
+        }
+        selfClosing = character === '/';
+        if (character === '/' || isWhitespace(character)){
+            position++;
+            continue;
+        }
+        // An attribute name: its first character may be "=".
+        position++;
+        while (position < html.length && !isWhitespace(html[position]) &&
+                '/>='.indexOf(html[position]) === -1){
+            position++;
+        }
+        while (position < html.length && isWhitespace(html[position])){
+            position++;
+        }
+        if (html[position] !== '='){
+            continue;
+        }
+        position++;
+        while (position < html.length && isWhitespace(html[position])){
+            position++;
+        }
+        var quote = html[position];
+        if (quote === '"' || quote === '\''){
+            var close = html.indexOf(quote, position + 1);
+            if (close === -1){
+                return null;
+            }
+            position = close + 1;
+        } else {
+            while (position < html.length && !isWhitespace(html[position]) &&
+                    html[position] !== '>'){
+                position++;
+            }
+        }
+    }
+    return null;
+}
+
+/** Whether a whole token is a start tag that ends in the self-closing "/>". */
+function isSelfClosingTag(string){
+    var tag = ELEMENT_TAG.exec(string);
+    var read = tag && tag[1] !== '/' && readTagAttributes(string, tag[0].length);
+    return !!read && read.end === string.length && read.selfClosing;
+}
 
 /**
  * Lists where the element tags of an HTML string are not properly nested: an end tag that does
@@ -38,6 +111,14 @@ function nestingErrors(html){
             index = commentEnd === -1 ? html.length : commentEnd + 3;
             continue;
         }
+        var inForeignContent = open.some(function(element){
+            return FOREIGN_ELEMENT_NAMES.indexOf(element.name) !== -1;
+        });
+        if (inForeignContent && html.startsWith('<![CDATA[', lt)){
+            var cdataEnd = html.indexOf(']]>', lt + 9);
+            index = cdataEnd === -1 ? html.length : cdataEnd + 3;
+            continue;
+        }
         if (html[lt + 1] === '!' || html[lt + 1] === '?'){
             var markupEnd = html.indexOf('>', lt);
             index = markupEnd === -1 ? html.length : markupEnd + 1;
@@ -49,26 +130,14 @@ function nestingErrors(html){
             index = lt + 1;
             continue;
         }
-        var position = TAG_START.lastIndex;
-        var quote = null;
-        while (position < html.length && (quote || html[position] !== '>')){
-            var character = html[position];
-            if (quote){
-                if (character === quote){
-                    quote = null;
-                }
-            } else if (character === '"' || character === '\''){
-                quote = character;
-            }
-            position++;
-        }
-        if (position >= html.length){
+        var read = readTagAttributes(html, TAG_START.lastIndex);
+        if (!read){
             errors.push('unterminated tag at ' + lt);
             break;
         }
-        index = position + 1;
-        var name = tag[2].toLowerCase();
-        var selfClosing = html[position - 1] === '/';
+        index = read.end;
+        var name = asciiLowerCase(tag[2]);
+        var selfClosing = read.selfClosing;
         if (tag[1] === '/'){
             var innermost = open.pop();
             if (!innermost || innermost.name !== name){
@@ -81,7 +150,7 @@ function nestingErrors(html){
         } else if (selfClosing || VOID_ELEMENT_NAMES.indexOf(name) !== -1){
             continue;
         } else if (RAW_TEXT_ELEMENT_NAMES.indexOf(name) !== -1){
-            var close = html.toLowerCase().indexOf('</' + name, index);
+            var close = asciiLowerCase(html).indexOf('</' + name, index);
             if (close === -1){
                 errors.push('<' + name + '> at ' + lt + ' never closed');
                 break;
@@ -140,12 +209,12 @@ function reconstruct(output, side, atomicTags){
         }
         var changed = CHANGED_ELEMENT.exec(string);
         if (changed && changed[1] === dropped){
-            var name = ELEMENT_TAG.exec(string)[2].toLowerCase();
+            var name = asciiLowerCase(ELEMENT_TAG.exec(string)[2]);
             var depth = 1;
             while (depth){
                 i++;
                 var tag = ELEMENT_TAG.exec(strings[i]);
-                if (tag && tag[2].toLowerCase() === name && !/\/>\s*$/.test(strings[i])){
+                if (tag && asciiLowerCase(tag[2]) === name && !isSelfClosingTag(strings[i].trim())){
                     depth += tag[1] === '/' ? -1 : 1;
                 }
             }
@@ -175,8 +244,8 @@ var DEFAULT_ATOMIC_TAGS = 'iframe,object,math,svg,script,video,head,style,a,text
 function atomicTagNames(atomicTags){
     return (atomicTags === null || atomicTags === undefined ? DEFAULT_ATOMIC_TAGS : atomicTags)
         .split(',').map(function(name){
-            return name.trim().toLowerCase();
-        });
+            return asciiLowerCase(name.trim());
+        }).concat(RAW_TEXT_ELEMENT_NAMES);
 }
 
 /**
@@ -199,10 +268,10 @@ function keysWithoutUnpairedTags(html, atomicTags){
         if (!tag || string[string.length - 1] !== '>'){
             return;
         }
-        var name = tag[2].toLowerCase();
+        var name = asciiLowerCase(tag[2]);
         if (tag[1] !== '/'){
             if (atomicNames.indexOf(name) === -1 && VOID_ELEMENT_NAMES.indexOf(name) === -1 &&
-                    !/\/>$/.test(string)){
+                    !isSelfClosingTag(string)){
                 open.push({name: name, index: index});
             } else {
                 paired[index] = true;
@@ -294,6 +363,8 @@ function randomDocumentPair(seed, wordCount){
 }
 
 module.exports = {
+    asciiLowerCase: asciiLowerCase,
+    isSelfClosingTag: isSelfClosingTag,
     nestingErrors: nestingErrors,
     readable: readable,
     reconstruct: reconstruct,

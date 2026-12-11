@@ -51,8 +51,10 @@ describe('Review fixes, Phase 2: tokenizer', function(){
             expect(strings('<p don\'t>x</p>')).to.eql(['<p don\'t>', 'x', '</p>']);
         });
 
-        it('should end a tag with an unclosed quote at its first ">"', function(){
-            expect(strings('<p title="x>y</p>')).to.eql(['<p title="x>', 'y', '</p>']);
+        // 8A.1: as in HTML, an unclosed quote takes the rest of the input into the tag (ending
+        // it at its first '>' let diff markup land inside the attribute value).
+        it('should run a tag with an unclosed quote to the end of input', function(){
+            expect(strings('<p title="x>y</p>')).to.eql(['<p title="x>y</p>']);
         });
 
         it('should pair an inserted tag whose quoted value has ">"', function(){
@@ -125,9 +127,12 @@ describe('Review fixes, Phase 2: tokenizer', function(){
             expect(strings('<svg /> a b')).to.eql(['<svg />', ' ', 'a', ' ', 'b']);
         });
 
+        // 8A.4: an unclosed raw text element (script) runs to the end of input, as in HTML,
+        // where its content is never markup; other atomic elements stay ordinary markup.
         it('should tokenize an unclosed atomic element as ordinary markup', function(){
             expect(strings('<a href="x">one two')).to.eql(['<a href="x">', 'one', ' ', 'two']);
-            expect(strings('<script>one two')).to.eql(['<script>', 'one', ' ', 'two']);
+            expect(strings('<svg>one two')).to.eql(['<svg>', 'one', ' ', 'two']);
+            expect(strings('<script>one two')).to.eql(['<script>one two']);
         });
 
         it('should still find a closed element inside an unclosed one of the same name', function(){
@@ -160,20 +165,25 @@ describe('Review fixes, Phase 2: tokenizer', function(){
             expect(strings('a <!-- x --!> b')).to.eql(['a', ' ', ' ', 'b']);
         });
 
-        it('should keep an unterminated comment as text', function(){
-            expect(strings('x <!-- a b').join('')).to.equal('x <!-- a b');
-            expect(diff('x <!-- a b', 'x <!-- a c')).to.equal('x <!-- a ' +
-                '<del data-operation-index="1">b</del><ins data-operation-index="1">c</ins>');
+        // 8A.5: as in HTML, an unterminated comment runs to the end of input and is removed
+        // like any comment (emitted as text, the browser hid the rest of the diff behind it).
+        it('should run an unterminated comment to the end of input and remove it', function(){
+            expect(strings('x <!-- a b')).to.eql(['x', ' ']);
+            expect(diff('x <!-- a b', 'x <!-- a c')).to.equal('x ');
         });
 
+        // 8A.3: the word keeps the comment in its string (the output reproduces the input's
+        // bytes); only its key joins the text.
         it('should join the text on both sides of a removed comment', function(){
-            expect(strings('a<!-- -->b')).to.eql(['ab']);
+            expect(strings('a<!-- -->b')).to.eql(['a<!-- -->b']);
+            expect(diff.htmlToTokens('a<!-- -->b')[0].key).to.equal('ab');
             expect(diff('a<!-- -->b', 'ab')).to.equal('ab');
-            expect(diff('ab', 'a<!-- -->b')).to.equal('ab');
+            expect(diff('ab', 'a<!-- -->b')).to.equal('a<!-- -->b');
         });
 
         it('should join a word split by several comments', function(){
-            expect(strings('a<!--1-->b<!--2-->c d')).to.eql(['abc', ' ', 'd']);
+            expect(strings('a<!--1-->b<!--2-->c d')).to.eql(['a<!--1-->b<!--2-->c', ' ', 'd']);
+            expect(diff.htmlToTokens('a<!--1-->b<!--2-->c d')[0].key).to.equal('abc');
         });
 
         it('should still remove comments from the output', function(){
@@ -182,20 +192,23 @@ describe('Review fixes, Phase 2: tokenizer', function(){
         });
     });
 
+    // 8A.5: CDATA sections exist only in svg and math content; elsewhere HTML reads
+    // '<![CDATA[' as a bogus comment that ends at the first '>' (see review_phase8a.spec.js).
     describe('2.5 CDATA sections', function(){
         it('should make a CDATA section one token', function(){
-            expect(strings('<![CDATA[ a > b ]]> c')).to.eql(['<![CDATA[ a > b ]]>', ' ', 'c']);
+            expect(strings('<svg><![CDATA[ a > b ]]></svg> c', 'a'))
+                .to.eql(['<svg>', '<![CDATA[ a > b ]]>', '</svg>', ' ', 'c']);
         });
 
         it('should not insert diff markup inside a CDATA section', function(){
-            expect(diff('<![CDATA[ a > b ]]>', '<![CDATA[ a > c ]]>')).to.equal(
-                '<del data-operation-index="0"><![CDATA[ a > b ]]></del>' +
-                '<ins data-operation-index="0"><![CDATA[ a > c ]]></ins>');
+            expect(diff('<svg><![CDATA[ a > b ]]></svg>', '<svg><![CDATA[ a > c ]]></svg>', null,
+                null, 'a')).to.equal('<svg><del data-operation-index="1"><![CDATA[ a > b ]]></del>' +
+                '<ins data-operation-index="1"><![CDATA[ a > c ]]></ins></svg>');
         });
 
-        it('should keep an unterminated CDATA section as text', function(){
-            expect(strings('<![CDATA[ a b').join('')).to.equal('<![CDATA[ a b');
-            expect(strings('<![CDATA[ a b')).to.include('b');
+        it('should run an unterminated CDATA section or bogus comment to the end of input', function(){
+            expect(strings('<![CDATA[ a b')).to.eql(['<![CDATA[ a b']);
+            expect(strings('<svg><![CDATA[ a > b', 'a')).to.eql(['<svg>', '<![CDATA[ a > b']);
         });
     });
 
@@ -217,9 +230,10 @@ describe('Review fixes, Phase 2: tokenizer', function(){
                     '<ins data-operation-index="1">y</ins>');
         });
 
-        it('should not be atomic when a caller list omits it', function(){
-            expect(strings('<textarea>one</textarea>', 'svg'))
-                .to.eql(['<textarea>', 'one', '</textarea>']);
+        // 8A.4: a textarea's content is text whatever the atomic list, so it is always one
+        // token (markers inside it were shown as literal text).
+        it('should be one token even when a caller list omits it', function(){
+            expect(strings('<textarea>one</textarea>', 'svg')).to.eql(['<textarea>one</textarea>']);
         });
     });
 

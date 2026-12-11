@@ -25,7 +25,27 @@
  *   htmldiff('<p>this is some text</p>', '<p>this is some more text</p>', 'diff-class')
  *   == '<p>this is some <ins class="diff-class">more </ins>text</p>'
  */
-(function(){
+(function(root, factory){
+    'use strict';
+    // The HTML character reference decoders come from the `entities` package: CommonJS and AMD
+    // loaders provide it by name; a plain <script> needs it as the global `entities`, loaded
+    // first. Without it, the comparison keys could not decode references as HTML does, so
+    // loading fails at once with a clear message rather than diffing differently.
+    if (typeof define === 'function' && define.amd){
+        define(['entities'], factory);
+    } else if (typeof module !== 'undefined' && module !== null && module.exports){
+        module.exports = factory(require('entities'));
+    } else {
+        var entities = root.entities;
+        if (!entities || typeof entities.decodeHTML !== 'function' ||
+                typeof entities.decodeHTMLAttribute !== 'function'){
+            throw new Error('htmldiff needs the "entities" package ' +
+                '(https://github.com/fb55/entities): load it as the global "entities", with ' +
+                'decodeHTML and decodeHTMLAttribute, before htmldiff.js');
+        }
+        root.htmldiff = factory(entities);
+    }
+})(this, function(entities){
     'use strict';
 
     /**
@@ -40,49 +60,251 @@
     }
 
     /**
-     * Finds the end of a tag that starts at `start`, the way an HTML parser does: a '>' inside a
-     * quoted attribute value does not end the tag, so diff markup never lands inside a value.
-     * A quote only opens a value right after '=' (as in HTML), so an apostrophe in an attribute
-     * name or a quote inside an unquoted value does not swallow the rest of the document.
+     * Checks for an ASCII letter, the only characters that can start a tag name in HTML.
+     *
+     * @param {string} char One character, or '' past the end of the input.
+     *
+     * @return {boolean} True for A-Z and a-z.
+     */
+    function isASCIILetter(char){
+        return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z');
+    }
+
+    /**
+     * Lower-cases ASCII letters only. HTML folds the case of tag and attribute names in ASCII
+     * only; String.prototype.toLowerCase would make distinct names equal ('<x-Å>' and '<x-å>',
+     * or the Kelvin sign and 'k') and can change a string's length ('İ').
+     *
+     * @param {string} text A tag or attribute name.
+     *
+     * @return {string} The name with A-Z replaced by a-z.
+     */
+    function asciiLowerCase(text){
+        return /[A-Z]/.test(text) ? text.replace(/[A-Z]/g, function(letter){
+            return String.fromCharCode(letter.charCodeAt(0) + 32);
+        }) : text;
+    }
+
+    /**
+     * Finds the end of a tag name that starts at `start`, where the HTML tag name state ends it.
      *
      * @param {string} html The document.
-     * @param {number} start The index of the '<' that starts the tag.
-     * @param {Object} finder The memoized searches of the document, see createFinder.
+     * @param {number} start The index of the name's first character.
      *
-     * @return {number} The index just after the tag's closing '>'. A tag whose quote is never
-     *    closed ends at its first '>', and a tag with no '>' at all runs to the end of the
-     *    document, so that malformed markup costs one tag rather than the rest of the document.
+     * @return {number} The index just after the name.
      */
-    function endOfTag(html, start, finder){
-        var expectingValue = false;
-        var inUnquotedValue = false;
-        for (var i = start + 1; i < html.length; i++){
-            var char = html[i];
-            if (char === '>'){
-                return i + 1;
+    function endOfTagName(html, start){
+        var i = start;
+        while (i < html.length && !isHTMLWhitespace(html[i]) && html[i] !== '/' && html[i] !== '>'){
+            i++;
+        }
+        return i;
+    }
+
+    /**
+     * Checks whether a start or end tag begins at `start`: '<' then an ASCII letter, or '</' then
+     * an ASCII letter. Anything else after '<' is text or other markup.
+     *
+     * @param {string} html The document.
+     * @param {number} start The index of the '<'.
+     *
+     * @return {boolean} True if a tag begins there.
+     */
+    function startsTag(html, start){
+        return html[start] === '<' && (isASCIILetter(html.charAt(start + 1)) ||
+            (html[start + 1] === '/' && isASCIILetter(html.charAt(start + 2))));
+    }
+
+    /**
+     * The states of the HTML tokenizer that scanTag goes through after a tag's name. Named after
+     * the states of the HTML standard (13.2.5), whose rules they follow.
+     */
+    var TagState = {
+        beforeAttributeName: 1,
+        attributeName: 2,
+        afterAttributeName: 3,
+        beforeAttributeValue: 4,
+        attributeValueDoubleQuoted: 5,
+        attributeValueSingleQuoted: 6,
+        attributeValueUnquoted: 7,
+        afterAttributeValueQuoted: 8,
+        selfClosingStartTag: 9
+    };
+
+    /**
+     * Reads the start or end tag at `start` with the HTML tokenizer's tag states. This is the one
+     * reading of tags: the tokenizer, the atomic-element scan, the keys (attributes), void and
+     * self-closing detection and tag pairing all use it, so they cannot disagree about where a
+     * tag ends, what its attributes are, or whether it is self-closing. Separate ad hoc readers
+     * did disagree: '=' at the start of an attribute name was read as a value, so text changes
+     * were hidden, and the '/' of an unquoted value ('<div data-url=/a/>') made a tag
+     * self-closing.
+     *
+     * @param {string} html The document.
+     * @param {number} start The index of the '<'; a tag must begin there (see startsTag).
+     * @param {Array.<Object>|null} attributes If an array, the attributes are appended to it in
+     *    document order, each {name, value, removalStart, end}: name lower-cased in ASCII, value
+     *    the raw text ('' for a valueless attribute), and [removalStart, end) the attribute with
+     *    the whitespace before it. Null when only the tag's extent is needed.
+     *
+     * @return {Object} {isEndTag, name, nameEnd, end, complete, selfClosing}: name lower-cased in
+     *    ASCII; end the index after the '>'. A tag the input ends inside (an unclosed quote, no
+     *    '>') is not complete and ends at the end of the input, as in HTML, where such a tag
+     *    takes the rest of the document with it. selfClosing is true only when the '/' is read
+     *    in the self-closing start tag state, right before '>'.
+     */
+    function scanTag(html, start, attributes){
+        var isEndTag = html[start + 1] === '/';
+        var nameStart = start + (isEndTag ? 2 : 1);
+        var nameEnd = endOfTagName(html, nameStart);
+        var result = {
+            isEndTag: isEndTag,
+            name: asciiLowerCase(html.slice(nameStart, nameEnd)),
+            nameEnd: nameEnd,
+            end: html.length,
+            complete: false,
+            selfClosing: false
+        };
+        var attribute = null;
+        var boundary = nameEnd;
+
+        function startAttribute(position){
+            if (attribute && attributes){
+                attributes.push(attribute);
             }
-            if (inUnquotedValue){
-                inUnquotedValue = !isHTMLWhitespace(char);
-            } else if (expectingValue){
+            attribute = {nameStart: position, nameEnd: position, valueStart: -1, valueEnd: -1,
+                removalStart: boundary, end: position};
+        }
+
+        function finish(end, selfClosing){
+            result.end = end;
+            result.complete = true;
+            result.selfClosing = selfClosing;
+        }
+
+        var state = TagState.beforeAttributeName;
+        var i = nameEnd;
+        if (html[i] === '/'){
+            state = TagState.selfClosingStartTag;
+            i++;
+        } else if (html[i] === '>'){
+            finish(i + 1, false);
+        }
+        while (!result.complete && i < html.length){
+            var char = html[i];
+            switch (state){
+            case TagState.beforeAttributeName:
                 if (isHTMLWhitespace(char)){
-                    continue;
-                }
-                expectingValue = false;
-                if (char === '"' || char === '\''){
-                    var close = finder.find(char, i + 1);
-                    if (close === -1){
-                        break;
-                    }
-                    i = close;
+                    i++;
+                } else if (char === '/' || char === '>'){
+                    state = TagState.afterAttributeName;
                 } else {
-                    inUnquotedValue = true;
+                    // An '=' here starts the name, as in HTML.
+                    startAttribute(i);
+                    state = TagState.attributeName;
+                    i++;
                 }
-            } else if (char === '='){
-                expectingValue = true;
+                break;
+            case TagState.attributeName:
+                if (isHTMLWhitespace(char) || char === '/' || char === '>'){
+                    attribute.nameEnd = attribute.end = boundary = i;
+                    state = TagState.afterAttributeName;
+                } else if (char === '='){
+                    attribute.nameEnd = attribute.end = boundary = i;
+                    state = TagState.beforeAttributeValue;
+                    i++;
+                } else {
+                    i++;
+                }
+                break;
+            case TagState.afterAttributeName:
+                if (isHTMLWhitespace(char)){
+                    i++;
+                } else if (char === '/'){
+                    state = TagState.selfClosingStartTag;
+                    i++;
+                } else if (char === '='){
+                    state = TagState.beforeAttributeValue;
+                    i++;
+                } else if (char === '>'){
+                    finish(i + 1, false);
+                } else {
+                    startAttribute(i);
+                    state = TagState.attributeName;
+                    i++;
+                }
+                break;
+            case TagState.beforeAttributeValue:
+                if (isHTMLWhitespace(char)){
+                    i++;
+                } else if (char === '"' || char === '\''){
+                    state = char === '"' ? TagState.attributeValueDoubleQuoted :
+                        TagState.attributeValueSingleQuoted;
+                    attribute.valueStart = i + 1;
+                    i++;
+                } else if (char === '>'){
+                    // A missing value: the attribute is valueless and the tag ends.
+                    finish(i + 1, false);
+                } else {
+                    attribute.valueStart = i;
+                    state = TagState.attributeValueUnquoted;
+                }
+                break;
+            case TagState.attributeValueDoubleQuoted:
+            case TagState.attributeValueSingleQuoted:
+                var close = html.indexOf(state === TagState.attributeValueDoubleQuoted ? '"' : '\'', i);
+                if (close === -1){
+                    i = html.length;
+                } else {
+                    attribute.valueEnd = close;
+                    attribute.end = boundary = close + 1;
+                    state = TagState.afterAttributeValueQuoted;
+                    i = close + 1;
+                }
+                break;
+            case TagState.attributeValueUnquoted:
+                if (isHTMLWhitespace(char) || char === '>'){
+                    attribute.valueEnd = attribute.end = boundary = i;
+                    state = TagState.beforeAttributeName;
+                } else {
+                    i++;
+                }
+                break;
+            case TagState.afterAttributeValueQuoted:
+                if (isHTMLWhitespace(char)){
+                    state = TagState.beforeAttributeName;
+                    i++;
+                } else if (char === '/'){
+                    state = TagState.selfClosingStartTag;
+                    i++;
+                } else if (char === '>'){
+                    finish(i + 1, false);
+                } else {
+                    state = TagState.beforeAttributeName;
+                }
+                break;
+            case TagState.selfClosingStartTag:
+                if (char === '>'){
+                    finish(i + 1, true);
+                } else {
+                    state = TagState.beforeAttributeName;
+                }
+                break;
             }
         }
-        var firstClose = finder.find('>', start + 1);
-        return firstClose === -1 ? html.length : firstClose + 1;
+        if (attribute && attributes){
+            if (!result.complete){
+                // The input ended inside the attribute: it runs to the end.
+                if (attribute.valueStart !== -1 && attribute.valueEnd === -1){
+                    attribute.valueEnd = html.length;
+                } else if (state === TagState.attributeName){
+                    attribute.nameEnd = html.length;
+                }
+                attribute.end = html.length;
+            }
+            attributes.push(attribute);
+        }
+        return result;
     }
 
     /**
@@ -137,19 +359,92 @@
     }
 
     /**
+     * The kinds of markup readMarkupAt recognizes.
+     */
+    var MarkupKind = {
+        comment: 'comment',
+        cdata: 'cdata',
+        bogusComment: 'bogusComment',
+        tag: 'tag'
+    };
+
+    /**
+     * Reads the markup that starts at a '<' by the HTML tokenizer's rules, so that the
+     * tokenizer, the atomic-element scan and the link key all see the same markup.
+     *
+     * - '<' followed by anything but an ASCII letter, '/', '!' or '?', and '</' at the end of
+     *   the input, are text.
+     * - '<!--' is a comment. A comment that is never closed runs to the end of the input, as in
+     *   HTML, where it hides the rest of the document; emitted as text, it made the browser
+     *   hide the rest of the diff, changes included.
+     * - '<![CDATA[' is a CDATA section in svg or math content, ending at ']]>' or the end of
+     *   the input; elsewhere it is a bogus comment, as in HTML.
+     * - Other '<!', '<?' and '</' not followed by a letter are bogus comments (doctypes
+     *   included), ending at the first '>' or the end of the input.
+     * - Otherwise it is a start or end tag, see scanTag.
+     *
+     * @param {string} html The document.
+     * @param {number} start The index of the '<'.
+     * @param {boolean} inForeignContent Whether the '<' is inside svg or math content.
+     * @param {Object} finder The memoized searches of the document, see createFinder.
+     *
+     * @return {Object|null} null for text; otherwise {kind, end, complete, tag}: the kind from
+     *    MarkupKind, the index after the markup, whether its terminator was found before the
+     *    end of the input, and for a tag the result of scanTag.
+     */
+    function readMarkupAt(html, start, inForeignContent, finder){
+        var next = html.charAt(start + 1);
+        if (isASCIILetter(next) || (next === '/' && isASCIILetter(html.charAt(start + 2)))){
+            var tag = scanTag(html, start, null);
+            return {kind: MarkupKind.tag, end: tag.end, complete: tag.complete, tag: tag};
+        }
+        if (next === '!' && html.startsWith('<!--', start)){
+            var commentEnd = endOfComment(html, start, finder);
+            return commentEnd === -1 ?
+                {kind: MarkupKind.comment, end: html.length, complete: false, tag: null} :
+                {kind: MarkupKind.comment, end: commentEnd, complete: true, tag: null};
+        }
+        if (inForeignContent && html.startsWith('<![CDATA[', start)){
+            var cdataClose = finder.find(']]>', start + 9);
+            return cdataClose === -1 ?
+                {kind: MarkupKind.cdata, end: html.length, complete: false, tag: null} :
+                {kind: MarkupKind.cdata, end: cdataClose + 3, complete: true, tag: null};
+        }
+        if (next === '!' || next === '?' || (next === '/' && start + 2 < html.length)){
+            var close = finder.find('>', start + 2);
+            return close === -1 ?
+                {kind: MarkupKind.bogusComment, end: html.length, complete: false, tag: null} :
+                {kind: MarkupKind.bogusComment, end: close + 1, complete: true, tag: null};
+        }
+        return null;
+    }
+
+    /**
+     * Reads a token that consists of exactly one complete start or end tag.
+     *
+     * @param {string} token The token in question.
+     *
+     * @return {Object|null} The tag from scanTag, or null if the token is not exactly one
+     *    complete tag (text, other markup, a whole element, or a tag the input ends inside).
+     */
+    function readTag(token){
+        var trimmed = token.trim();
+        if (!startsTag(trimmed, 0)){
+            return null;
+        }
+        var tag = scanTag(trimmed, 0, null);
+        return tag.complete && tag.end === trimmed.length ? tag : null;
+    }
+
+    /**
      * Determines if the given token is a tag.
      *
      * @param {string} token The token in question.
      *
-     * @return {boolean|string} False if the token is not a tag, or the tag name otherwise.
+     * @return {boolean} True if the token is exactly one complete start or end tag.
      */
     function isTag(token){
-        var trimmed = token.trim();
-        if (!/^<[^!>]/.test(trimmed) || trimmed[trimmed.length - 1] !== '>' ||
-                endOfTag(trimmed, 0, createFinder(trimmed)) !== trimmed.length){
-            return false;
-        }
-        return trimmed.slice(1, -1).trim().split(' ')[0];
+        return readTag(token) !== null;
     }
 
     function isntTag(token){
@@ -166,11 +461,25 @@
         parseAtomicTags('iframe,object,math,svg,script,video,head,style,a,textarea');
 
     /**
-     * Elements whose content is text, not markup: their content ends at the first matching
-     * end tag, whatever it contains.
+     * Elements whose content is text, not markup, in HTML content: the raw text elements, the
+     * escapable raw text elements (textarea, title), and noscript, which browsers read as raw
+     * text when scripting is on. Their content ends at the first matching end tag, whatever it
+     * contains. They are always single tokens, whatever the atomic list: <ins> and <del>
+     * inside them would be shown as literal text or would change a script.
      */
     var RAW_TEXT_TAG_NAMES = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe',
-        'noembed', 'noframes']);
+        'noembed', 'noframes', 'noscript']);
+
+    /**
+     * The element whose content is text up to the end of the input: no end tag closes it.
+     */
+    var PLAINTEXT_TAG_NAME = 'plaintext';
+
+    /**
+     * The elements whose content is foreign (SVG, MathML) content, where a CDATA section is
+     * read as one and raw text elements do not exist.
+     */
+    var FOREIGN_TAG_NAMES = new Set(['svg', 'math']);
 
     /**
      * The characters of a word. Letters, digits and combining marks of every script count, so
@@ -182,11 +491,6 @@
      * Whitespace in text, which becomes its own token. Wider than isHTMLWhitespace, as before.
      */
     var WHITESPACE = /^\s+$/;
-
-    /**
-     * A tag name, read from the character after '<' with lastIndex.
-     */
-    var TAG_NAME = /[A-Za-z][^\s\/>]*/y;
 
     /**
      * Parses a caller-supplied list of atomic tag names into a set of lower-case names.
@@ -217,7 +521,7 @@
                     '(a letter followed by letters, digits or hyphens); invalid name ' +
                     JSON.stringify(trimmed) + ' in ' + JSON.stringify(atomicTags));
             }
-            names.add(trimmed.toLowerCase());
+            names.add(asciiLowerCase(trimmed));
         });
         return names;
     }
@@ -265,15 +569,18 @@
     }
 
     /**
-     * Reads the lower-case name of the element a start tag opens.
+     * Reads the name of the element a start tag opens, lower-cased in ASCII and ended where
+     * scanTag ends it.
      *
      * @param {string} token The token to inspect.
      *
      * @return {string|null} The tag name, or null if the token does not begin with a start tag.
      */
     function startTagName(token){
-        var match = /^<([A-Za-z][^\s\/>]*)/.exec(token);
-        return match && match[1].toLowerCase();
+        if (token[0] !== '<' || !isASCIILetter(token.charAt(1))){
+            return null;
+        }
+        return asciiLowerCase(token.slice(1, endOfTagName(token, 1)));
     }
 
     /**
@@ -300,26 +607,34 @@
         'track', 'wbr']);
 
     /**
-     * Checks if a tag is a void tag: a self-closing tag, or the start tag of an HTML void
-     * element with or without the slash. A void tag has no end tag to pair with, so it must
-     * stay out of tag pairing, and it is wrapped like text.
+     * Checks if a tag is a void tag: a self-closing start tag (its '/' read in the self-closing
+     * start tag state, so not the '/' that ends an unquoted value), or the start tag of an HTML
+     * void element with or without the slash. A void tag has no end tag to pair with, so it
+     * must stay out of tag pairing, and it is wrapped like text.
      *
      * @param {string} token The token to check.
      *
      * @return {boolean} True if the token is a void tag, false otherwise.
      */
     function isVoidTag(token){
-        if (!isTag(token)){
-            return false;
-        }
-        var trimmed = token.trim();
-        return /\/>$/.test(trimmed) || VOID_ELEMENT_NAMES.has(startTagName(trimmed));
+        return isVoid(readTag(token));
     }
 
     /**
-     * Reads a tag for pairing start tags with end tags. The name is parsed once,
-     * case-insensitively and up to any whitespace, so that `<P>` pairs with `</p>` and
-     * `<p\nclass=x>` with `</p>`.
+     * Checks if a tag read by readTag is a void tag, see isVoidTag.
+     *
+     * @param {Object|null} tag The tag from readTag.
+     *
+     * @return {boolean} True for a self-closing start tag or the start tag of a void element.
+     */
+    function isVoid(tag){
+        return !!tag && !tag.isEndTag && (tag.selfClosing || VOID_ELEMENT_NAMES.has(tag.name));
+    }
+
+    /**
+     * Reads a tag for pairing start tags with end tags. The name is read by scanTag, folded in
+     * ASCII, so that `<P>` pairs with `</p>` and `<p\nclass=x>` with `</p>`, but `<x-Å>` does
+     * not pair with `</x-å>`.
      *
      * @param {string} token The token to read.
      *
@@ -328,11 +643,11 @@
      *    or markup that is not an element tag).
      */
     function pairingTag(token){
-        if (!isTag(token) || isVoidTag(token)){
+        var tag = readTag(token);
+        if (!tag || isVoid(tag)){
             return null;
         }
-        var match = /^\s*<(\/?)([A-Za-z][^\s\/>]*)/.exec(token);
-        return match ? {name: match[2].toLowerCase(), isEndTag: match[1] === '/'} : null;
+        return {name: tag.name, isEndTag: tag.isEndTag};
     }
 
     /**
@@ -411,6 +726,26 @@
     }
 
     /**
+     * Creates the token of a construct the input ends inside: a tag with an unclosed quote or
+     * no '>', a raw text element without its end tag, an unclosed bogus comment or CDATA
+     * section. In HTML such a construct takes the rest of the document, so the token runs to
+     * the end of its input. It is compared by its exact text, and marked, so that rendering
+     * never places anything after it: whatever followed would be read as part of it (see
+     * render).
+     *
+     * @param {string} string The rest of the input from the construct's '<'.
+     *
+     * @return {Object} A token with string, key and unterminated: true.
+     */
+    function createUnterminatedToken(string){
+        return {
+            string: string,
+            key: string,
+            unterminated: true
+        };
+    }
+
+    /**
      * A Match stores the information of a matching block. A matching block is a list of
      * consecutive tokens that appear in both the before and after lists of tokens.
      *
@@ -445,6 +780,136 @@
     }
 
     /**
+     * Creates the scans that find where elements end in one document. The tokenizer uses them to
+     * make whole-element tokens, and the keys use them on a token to find its end tag, so both
+     * read an element the same way.
+     *
+     * Every scan that reaches the end of the document records the result for each start tag it
+     * saw, so a document of many unclosed elements is scanned once, not once per element.
+     *
+     * @param {string} html The document.
+     * @param {Object} finder The memoized searches of the document, see createFinder.
+     *
+     * @return {Object} {endOfRawTextElement, endOfAtomicElement}, see below.
+     */
+    function createElementReader(html, finder){
+        var atomicElementEnds = Object.create(null);
+        var rawTextUnclosedFrom = Object.create(null);
+
+        /**
+         * Finds the end tag of a raw text element: the first '</name' (ASCII case-insensitive)
+         * followed by whitespace, '/' or '>', as HTML's "appropriate end tag"; the end tag then
+         * ends where scanTag ends it, attributes and all.
+         *
+         * @param {string} name The lower-case tag name.
+         * @param {number} contentStart The index after the start tag.
+         *
+         * @return {Object|null} {endTagStart, end}, or null if the element is never closed
+         *    (then, as in HTML, its content runs to the end of the input).
+         */
+        function endOfRawTextElement(name, contentStart){
+            if (rawTextUnclosedFrom[name] !== undefined && contentStart >= rawTextUnclosedFrom[name]){
+                return null;
+            }
+            var position = contentStart;
+            while (true){
+                var endTagStart = finder.find('</', position);
+                if (endTagStart === -1){
+                    break;
+                }
+                var nameEnd = endTagStart + 2 + name.length;
+                var after = html.charAt(nameEnd);
+                if (asciiLowerCase(html.slice(endTagStart + 2, nameEnd)) === name &&
+                        (isHTMLWhitespace(after) || after === '/' || after === '>')){
+                    var endTag = scanTag(html, endTagStart, null);
+                    if (!endTag.complete){
+                        break;
+                    }
+                    return {endTagStart: endTagStart, end: endTag.end};
+                }
+                position = endTagStart + 2;
+            }
+            rawTextUnclosedFrom[name] = contentStart;
+            return null;
+        }
+
+        /**
+         * Finds the end of an atomic element that is not a raw text element. Nested elements of
+         * the same name are counted, and comments, CDATA sections, bogus comments, the insides
+         * of tags and, in HTML content, raw text children are skipped, so '<svg>' in '<svg>',
+         * '<!-- </a> -->', '<span title="</a>">' and '<script>"</a>"</script>' do not end the
+         * element early. In svg and math, children named like raw text elements (an svg
+         * <title> or <style>) hold markup, as in HTML's foreign content.
+         *
+         * An element without an end tag is not atomic: its start tag becomes an ordinary token
+         * and its content is tokenized as usual, instead of swallowing the rest of the document.
+         * A construct inside it that the input ends inside (an unclosed comment, quote or raw
+         * text child) leaves it without an end tag.
+         *
+         * @param {string} name The lower-case tag name.
+         * @param {number} start The index of the start tag.
+         * @param {number} startTagEnd The index after the start tag.
+         *
+         * @return {Object|null} {endTagStart, end}: where the element's end tag starts and the
+         *    index after it; null if it has none.
+         */
+        function endOfAtomicElement(name, start, startTagEnd){
+            if (start in atomicElementEnds){
+                return atomicElementEnds[start];
+            }
+            var isForeign = FOREIGN_TAG_NAMES.has(name);
+            var openStarts = [start];
+            var position = startTagEnd;
+            while (true){
+                var lessThan = html.indexOf('<', position);
+                if (lessThan === -1){
+                    break;
+                }
+                var markup = readMarkupAt(html, lessThan, isForeign, finder);
+                if (!markup){
+                    position = lessThan + 1;
+                    continue;
+                }
+                if (!markup.complete){
+                    break;
+                }
+                position = markup.end;
+                var tag = markup.tag;
+                if (!tag){
+                    continue;
+                }
+                if (tag.isEndTag){
+                    if (tag.name === name){
+                        atomicElementEnds[openStarts.pop()] = {endTagStart: lessThan, end: tag.end};
+                        if (!openStarts.length){
+                            return atomicElementEnds[start];
+                        }
+                    }
+                } else if (!isForeign && RAW_TEXT_TAG_NAMES.has(tag.name)){
+                    var rawText = endOfRawTextElement(tag.name, tag.end);
+                    if (!rawText){
+                        break;
+                    }
+                    position = rawText.end;
+                } else if (!isForeign && tag.name === PLAINTEXT_TAG_NAME){
+                    break;
+                } else if (tag.name === name && !tag.selfClosing){
+                    openStarts.push(lessThan);
+                }
+            }
+            openStarts.forEach(function(openStart){
+                atomicElementEnds[openStart] = null;
+            });
+            return null;
+        }
+
+        return {
+            endOfRawTextElement: endOfRawTextElement,
+            endOfAtomicElement: endOfAtomicElement
+        };
+    }
+
+    /**
      * Tokenizes a string of HTML with an already parsed atomic tag list, so that diff parses
      * the caller's list once for both documents.
      *
@@ -456,14 +921,21 @@
     function tokenize(html, atomicTagNames){
         var tokens = [];
         var finder = createFinder(html);
-        var atomicElementEnds = Object.create(null);
-        var rawTextUnclosedFrom = Object.create(null);
+        var elements = createElementReader(html, finder);
+        // The number of open svg and math elements that are not atomic tokens, to tell foreign
+        // content (where CDATA sections exist and raw text elements do not) from HTML content.
+        // It counts start and end tags; HTML's tree construction rules are not modeled.
+        var foreignDepth = 0;
 
-        // The text token being read: 'word', 'whitespace' or null, where it starts, and the
-        // text kept from before a removed comment (a comment inside a word does not split it).
+        // The text token being read: 'word', 'whitespace' or null, and where it starts; and the
+        // start of the comments that follow the word's last character, or -1. A comment inside
+        // a word does not split it: the word's string keeps the comment, so the output has the
+        // input's bytes (joining the text would make '&<!--x-->copy;' read as '&copy;'), and
+        // its key leaves the comment out. A comment after the word's last character is removed
+        // like any other comment.
         var textKind = null;
         var textStart = 0;
-        var textPrefix = '';
+        var trailingCommentStart = -1;
 
         /**
          * Adds a token. Tokens are built from slices of the document rather than by appending
@@ -482,10 +954,11 @@
          */
         function endText(end){
             if (textKind !== null){
-                pushToken(textPrefix + html.slice(textStart, end));
+                pushToken(html.slice(textStart, trailingCommentStart === -1 ? end :
+                    trailingCommentStart));
             }
             textKind = null;
-            textPrefix = '';
+            trailingCommentStart = -1;
         }
 
         /**
@@ -497,6 +970,14 @@
         function startText(kind, start){
             textKind = kind;
             textStart = start;
+        }
+
+        /**
+         * Continues the word being read with the current character, so that a comment before
+         * it is inside the word.
+         */
+        function continueWord(){
+            trailingCommentStart = -1;
         }
 
         var index = 0;
@@ -522,6 +1003,8 @@
             } else if (WORD_CHARACTER.test(char)){
                 if (textKind === null){
                     startText('word', index);
+                } else {
+                    continueWord();
                 }
             } else if (char === '&'){
                 endText(index);
@@ -529,6 +1012,8 @@
             } else {
                 if (textKind === null){
                     startText('word', index);
+                } else {
+                    continueWord();
                 }
                 endText(index + width);
             }
@@ -538,262 +1023,104 @@
         return tokens;
 
         /**
-         * Reads the markup that starts at a '<', pushing its token. A '<' that cannot start a
-         * tag (followed by a space, digit, '=' or the end of input), an unterminated comment
-         * and an unterminated CDATA section are left to be read as text.
+         * Reads the markup that starts at a '<' (see readMarkupAt), pushing its token. Comments
+         * are removed: a comment inside a word stays in the word's string (see above), any other
+         * is dropped, including one that runs to the end of the input. A start tag of a raw text
+         * element takes its content and end tag, and one of an atomic element its whole element.
+         * A construct the input ends inside becomes one unterminated token to the end of the
+         * input.
          *
          * @param {number} start The index of the '<'.
          *
          * @return {number} The index after the markup, or -1 if it is text.
          */
         function readMarkup(start){
-            var next = html.charAt(start + 1);
-            if (!/[A-Za-z\/!?]/.test(next)){
+            var markup = readMarkupAt(html, start, foreignDepth > 0, finder);
+            if (!markup){
                 return -1;
             }
-            if (html.startsWith('<!--', start)){
-                var commentEnd = endOfComment(html, start, finder);
-                if (commentEnd === -1){
-                    return -1;
-                }
-                // Comments are removed from the output. Text on both sides of one is the same
-                // word it would be without the comment; whitespace before it stays separate.
+            if (markup.kind === MarkupKind.comment){
                 if (textKind === 'word'){
-                    textPrefix += html.slice(textStart, start);
-                    textStart = commentEnd;
+                    if (trailingCommentStart === -1){
+                        trailingCommentStart = start;
+                    }
                 } else {
                     endText(start);
                 }
-                return commentEnd;
-            }
-            if (html.startsWith('<![CDATA[', start)){
-                var cdataClose = finder.find(']]>', start + 9);
-                if (cdataClose === -1){
-                    return -1;
-                }
-                endText(start);
-                pushToken(html.slice(start, cdataClose + 3));
-                return cdataClose + 3;
+                return markup.end;
             }
             endText(start);
-            var tagEnd;
-            if (/[A-Za-z]/.test(next) || /^\/[A-Za-z]/.test(html.substr(start + 1, 2))){
-                tagEnd = endOfTag(html, start, finder);
-            } else {
-                // Doctype, processing instruction or bogus comment: ends at the first '>'.
-                var close = finder.find('>', start + 1);
-                tagEnd = close === -1 ? html.length : close + 1;
+            if (!markup.complete){
+                tokens.push(createUnterminatedToken(html.slice(start)));
+                return html.length;
             }
-            var name = /[A-Za-z]/.test(next) ? tagNameAt(start) : null;
-            if (name && atomicTagNames.has(name) && html[tagEnd - 2] !== '/'){
-                var elementEnd = endOfAtomicElement(name, start, tagEnd);
-                if (elementEnd !== -1){
-                    pushToken(html.slice(start, elementEnd));
-                    return elementEnd;
+            var tag = markup.tag;
+            if (!tag){
+                pushToken(html.slice(start, markup.end));
+                return markup.end;
+            }
+            var name = tag.name;
+            if (tag.isEndTag){
+                if (FOREIGN_TAG_NAMES.has(name) && foreignDepth > 0){
+                    foreignDepth--;
+                }
+            } else if (foreignDepth === 0 && name === PLAINTEXT_TAG_NAME){
+                tokens.push(createUnterminatedToken(html.slice(start)));
+                return html.length;
+            } else if (foreignDepth === 0 && RAW_TEXT_TAG_NAMES.has(name)){
+                var rawText = elements.endOfRawTextElement(name, tag.end);
+                if (!rawText){
+                    tokens.push(createUnterminatedToken(html.slice(start)));
+                    return html.length;
+                }
+                pushToken(html.slice(start, rawText.end));
+                return rawText.end;
+            } else if (atomicTagNames.has(name) && !tag.selfClosing){
+                var element = elements.endOfAtomicElement(name, start, tag.end);
+                if (element){
+                    pushToken(html.slice(start, element.end));
+                    return element.end;
                 }
             }
-            pushToken(html.slice(start, tagEnd));
-            return tagEnd;
-        }
-
-        /**
-         * Reads the lower-case tag name of the start tag at an index.
-         *
-         * @param {number} start The index of the '<'.
-         *
-         * @return {string} The tag name.
-         */
-        function tagNameAt(start){
-            TAG_NAME.lastIndex = start + 1;
-            return TAG_NAME.exec(html)[0].toLowerCase();
-        }
-
-        /**
-         * Checks for an end tag of the given element, '</name' then optional whitespace then
-         * '>', in any case.
-         *
-         * @param {string} name The lower-case tag name.
-         * @param {number} start The index of the '</'.
-         *
-         * @return {number} The index after the end tag, or -1 if it is not one.
-         */
-        function endOfEndTag(name, start){
-            var nameEnd = start + 2 + name.length;
-            if (html.slice(start + 2, nameEnd).toLowerCase() !== name){
-                return -1;
+            if (!tag.isEndTag && !tag.selfClosing && FOREIGN_TAG_NAMES.has(name)){
+                foreignDepth++;
             }
-            var i = nameEnd;
-            while (i < html.length && isHTMLWhitespace(html[i])){
-                i++;
-            }
-            return html[i] === '>' ? i + 1 : -1;
-        }
-
-        /**
-         * Finds the end of the atomic element whose start tag is at `start`.
-         *
-         * Raw text elements (script, style, textarea, …) end at their first end tag, as in
-         * HTML. Other elements count nested elements of the same name and skip comments, CDATA
-         * and the insides of tags, so '<svg>' in '<svg>', '<!-- </a> -->' and
-         * '<span title="</a>">' do not end the element early.
-         *
-         * An element without an end tag is not atomic: its start tag becomes an ordinary token
-         * and its content is tokenized as usual, instead of swallowing the rest of the document.
-         * Every scan that reaches the end of the document records the result for each start tag
-         * it saw, so a document of many unclosed elements is scanned once, not once per element.
-         *
-         * @param {string} name The lower-case tag name.
-         * @param {number} start The index of the start tag.
-         * @param {number} startTagEnd The index after the start tag.
-         *
-         * @return {number} The index after the element's end tag, or -1 if it has none.
-         */
-        function endOfAtomicElement(name, start, startTagEnd){
-            if (start in atomicElementEnds){
-                return atomicElementEnds[start];
-            }
-            if (RAW_TEXT_TAG_NAMES.has(name)){
-                return endOfRawTextElement(name, start, startTagEnd);
-            }
-            var openStarts = [start];
-            var position = startTagEnd;
-            while (true){
-                var lessThan = html.indexOf('<', position);
-                if (lessThan === -1){
-                    break;
-                }
-                var next = html.charAt(lessThan + 1);
-                if (html.startsWith('<!--', lessThan)){
-                    var commentEnd = endOfComment(html, lessThan, finder);
-                    if (commentEnd === -1){
-                        break;
-                    }
-                    position = commentEnd;
-                } else if (html.startsWith('<![CDATA[', lessThan) &&
-                        finder.find(']]>', lessThan + 9) !== -1){
-                    position = finder.find(']]>', lessThan + 9) + 3;
-                } else if (next === '/' && endOfEndTag(name, lessThan) !== -1){
-                    position = endOfEndTag(name, lessThan);
-                    atomicElementEnds[openStarts.pop()] = position;
-                    if (!openStarts.length){
-                        return position;
-                    }
-                } else if (/[A-Za-z]/.test(next) || /^\/[A-Za-z]/.test(html.substr(lessThan + 1, 2))){
-                    position = endOfTag(html, lessThan, finder);
-                    if (next !== '/' && tagNameAt(lessThan) === name && html[position - 2] !== '/'){
-                        openStarts.push(lessThan);
-                    }
-                } else {
-                    position = lessThan + 1;
-                }
-            }
-            openStarts.forEach(function(openStart){
-                atomicElementEnds[openStart] = -1;
-            });
-            return -1;
-        }
-
-        /**
-         * Finds the first end tag of a raw text element, see endOfAtomicElement.
-         *
-         * @param {string} name The lower-case tag name.
-         * @param {number} start The index of the start tag.
-         * @param {number} startTagEnd The index after the start tag.
-         *
-         * @return {number} The index after the end tag, or -1 if there is none.
-         */
-        function endOfRawTextElement(name, start, startTagEnd){
-            if (rawTextUnclosedFrom[name] !== undefined && start >= rawTextUnclosedFrom[name]){
-                return -1;
-            }
-            var position = startTagEnd;
-            while (true){
-                var endTagStart = html.indexOf('</', position);
-                if (endTagStart === -1){
-                    rawTextUnclosedFrom[name] = start;
-                    return -1;
-                }
-                var end = endOfEndTag(name, endTagStart);
-                if (end !== -1){
-                    return end;
-                }
-                position = endTagStart + 2;
-            }
+            pushToken(html.slice(start, tag.end));
+            return tag.end;
         }
     }
 
     /**
-     * Parses the start tag at the beginning of a token into its name and attributes, the way an
-     * HTML parser reads them, so that every key reads an attribute from the attribute itself:
-     * never from inside another attribute's value (title=" href=x"), never from a longer name
-     * (data-src, data-href), and whatever the case of the names or the quoting of the value.
-     *
-     * The tag ends where endOfTag says it does, so the keys and the tokenizer agree on it.
+     * Parses the start tag at the beginning of a token into its name and attributes with
+     * scanTag, the way an HTML parser reads them, so that every key reads an attribute from the
+     * attribute itself: never from inside another attribute's value (title=" href=x"), never
+     * from a longer name (data-src, data-href), and whatever the case of the names or the
+     * quoting of the value.
      *
      * @param {string} token The token to inspect.
      *
      * @return {Object|null} null if the token does not begin with a start tag; otherwise
      *    {name, end, attributes}: the lower-case tag name, the index just after the start tag,
      *    and the attributes in document order, each {name, value, removalStart, end} where name
-     *    is lower-case, value is the raw value text ('' for a valueless attribute), and
-     *    [removalStart, end) spans the attribute with the whitespace before it.
+     *    is lower-cased in ASCII, value is the raw value text ('' for a valueless attribute),
+     *    and [removalStart, end) spans the attribute with the whitespace before it.
      */
     function parseStartTag(token){
-        if (token[0] !== '<' || !/[A-Za-z]/.test(token.charAt(1))){
+        if (token[0] !== '<' || !isASCIILetter(token.charAt(1))){
             return null;
         }
-        TAG_NAME.lastIndex = 1;
-        var nameEnd = 1 + TAG_NAME.exec(token)[0].length;
-        var end = endOfTag(token, 0, createFinder(token));
-        var limit = token[end - 1] === '>' ? end - 1 : end;
-        var attributes = [];
-        var i = nameEnd;
-        while (i < limit){
-            var removalStart = i;
-            while (i < limit && (isHTMLWhitespace(token[i]) || token[i] === '/')){
-                i++;
-            }
-            if (i >= limit){
-                break;
-            }
-            // As in HTML, an '=' that starts a name is part of the name.
-            var attributeNameStart = i;
-            i++;
-            while (i < limit && !isHTMLWhitespace(token[i]) && token[i] !== '/' && token[i] !== '='){
-                i++;
-            }
-            var attributeName = token.slice(attributeNameStart, i).toLowerCase();
-            var afterName = i;
-            while (i < limit && isHTMLWhitespace(token[i])){
-                i++;
-            }
-            var value = '';
-            if (token[i] === '=' && i < limit){
-                i++;
-                while (i < limit && isHTMLWhitespace(token[i])){
-                    i++;
-                }
-                var quote = token[i];
-                if (quote === '"' || quote === '\''){
-                    var close = token.indexOf(quote, i + 1);
-                    // An unclosed quote ends with the tag, as endOfTag ends the tag at '>'.
-                    var valueEnd = close === -1 || close >= limit ? limit : close;
-                    value = token.slice(i + 1, valueEnd);
-                    i = valueEnd === limit ? limit : valueEnd + 1;
-                } else {
-                    var valueStart = i;
-                    while (i < limit && !isHTMLWhitespace(token[i])){
-                        i++;
-                    }
-                    value = token.slice(valueStart, i);
-                }
-            } else {
-                // A valueless attribute: the whitespace after it belongs to the next one.
-                i = afterName;
-            }
-            attributes.push({name: attributeName, value: value, removalStart: removalStart, end: i});
-        }
-        return {name: token.slice(1, nameEnd).toLowerCase(), end: end, attributes: attributes};
+        var scanned = [];
+        var tag = scanTag(token, 0, scanned);
+        var attributes = scanned.map(function(attribute){
+            return {
+                name: asciiLowerCase(token.slice(attribute.nameStart, attribute.nameEnd)),
+                value: attribute.valueStart === -1 ? '' :
+                    token.slice(attribute.valueStart, attribute.valueEnd),
+                removalStart: attribute.removalStart,
+                end: attribute.end
+            };
+        });
+        return {name: tag.name, end: tag.end, attributes: attributes};
     }
 
     /**
@@ -817,7 +1144,8 @@
 
     /**
      * Reads the value of an attribute of a parsed start tag as the browser does, with its
-     * character references decoded, so that src="a&amp;b" and src="a&#38;b" are one address.
+     * character references decoded by HTML's rules for attribute values, so that src="a&amp;b"
+     * and src="a&#38;b" are one address, while '&ampx' stays as written.
      *
      * @param {Object} startTag A start tag from parseStartTag.
      * @param {string} name The lower-case attribute name.
@@ -827,17 +1155,14 @@
      */
     function attributeValue(startTag, name){
         var attribute = findAttribute(startTag, name);
-        return attribute ? decodeCharacterReferences(attribute.value) : null;
+        return attribute ? entities.decodeHTMLAttribute(attribute.value) : null;
     }
 
     /**
-     * Finds the end tag that closes a whole-element token, the kind only atomic elements
-     * produce: the token begins with the element's start tag and ends with '</name' and
-     * optional whitespace and '>', in any case, after the start tag. A lone start tag is not a
-     * whole element, even one whose unquoted value ends in '</name>'.
-     *
-     * Compares from the end of the token rather than with a regex, so it is linear however
-     * many '</' the token contains.
+     * Finds the end tag that closes a whole-element token, the kind only atomic and raw text
+     * elements produce: the element's end, found by the same scans the tokenizer uses, is the
+     * end of the token. A lone start tag is not a whole element, even one whose unquoted value
+     * ends in '</name>', and neither is an element whose end tag is not the token's end.
      *
      * @param {string} token The token to inspect.
      * @param {Object} startTag The token's start tag from parseStartTag.
@@ -845,73 +1170,67 @@
      * @return {number} The index of the end tag's '<', or -1 if the token is not a whole element.
      */
     function endTagStartOfWholeElement(token, startTag){
-        if (token[token.length - 1] !== '>'){
+        if (startTag.end >= token.length || startTag.name === PLAINTEXT_TAG_NAME){
             return -1;
         }
-        var i = token.length - 2;
-        while (i >= 0 && isHTMLWhitespace(token[i])){
-            i--;
-        }
-        var endTagStart = i + 1 - (2 + startTag.name.length);
-        if (endTagStart < startTag.end || token.slice(endTagStart, endTagStart + 2) !== '</' ||
-                token.slice(endTagStart + 2, i + 1).toLowerCase() !== startTag.name){
-            return -1;
-        }
-        return endTagStart;
+        var elements = createElementReader(token, createFinder(token));
+        var element = RAW_TEXT_TAG_NAMES.has(startTag.name) ?
+            elements.endOfRawTextElement(startTag.name, startTag.end) :
+            elements.endOfAtomicElement(startTag.name, 0, startTag.end);
+        return element && element.end === token.length ? element.endTagStart : -1;
     }
 
     /**
-     * Character references decoded in keys: decimal and hexadecimal numeric references, and the
-     * named references HTML authors commonly use for text. A named reference needs its ';' -
-     * in an attribute value, HTML leaves '&ampx' undecoded - so decoding never makes two
-     * different texts equal. Numeric references may omit it, as in HTML.
-     */
-    var CHARACTER_REFERENCE = /&(?:#[xX]([0-9A-Fa-f]+);?|#([0-9]+);?|(amp|AMP|lt|LT|gt|GT|quot|QUOT|apos|nbsp);)/g;
-
-    /**
-     * The characters of the named references in CHARACTER_REFERENCE.
-     */
-    var NAMED_CHARACTER_REFERENCES = {amp: '&', AMP: '&', lt: '<', LT: '<', gt: '>', GT: '>',
-        quot: '"', QUOT: '"', apos: '\'', nbsp: ' '};
-
-    /**
-     * Decodes character references, so that keys compare what the reader sees rather than how
-     * it was spelled ('&amp;', '&#38;' and '&#x26;' are one character).
+     * Escapes the characters that make decoded text read as markup or as a reference.
      *
-     * @param {string} text Text or an attribute value.
+     * @param {string} text Decoded text.
      *
-     * @return {string} The text with its references replaced by their characters. A numeric
-     *    reference to no character (zero, a surrogate, beyond U+10FFFF) becomes U+FFFD, as in
-     *    HTML.
+     * @return {string} The text with '&', '<' and '>' escaped.
      */
-    function decodeCharacterReferences(text){
-        if (text.indexOf('&') === -1){
-            return text;
-        }
-        return text.replace(CHARACTER_REFERENCE, function(match, hex, decimal, name){
-            if (name){
-                return NAMED_CHARACTER_REFERENCES[name];
-            }
-            var codePoint = hex ? parseInt(hex, 16) : parseInt(decimal, 10);
-            if (!(codePoint > 0 && codePoint <= 0x10FFFF) ||
-                    (codePoint >= 0xD800 && codePoint <= 0xDFFF)){
-                return '�';
-            }
-            return String.fromCodePoint(codePoint);
-        });
+    function escapeText(text){
+        return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
     /**
-     * Writes text in one canonical spelling: references decoded, then only '&', '<' and '>'
-     * escaped. Decoded text could otherwise look like markup ('&lt;b&gt;' would read as '<b>').
+     * Writes text in one canonical spelling: character references decoded by HTML's rules for
+     * text (the full named table, legacy names without ';', numeric references with HTML's
+     * remapping of 0x80-0x9F), then only '&', '<' and '>' escaped. Decoded text could otherwise
+     * look like markup ('&lt;b&gt;' would read as '<b>').
      *
      * @param {string} text Text between tags.
      *
      * @return {string} The canonical text.
      */
     function canonicalText(text){
-        return decodeCharacterReferences(text).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
+        return text.indexOf('&') === -1 ? escapeText(text) : escapeText(entities.decodeHTML(text));
+    }
+
+    /**
+     * The key of a text token: its text in canonical spelling, without the comments inside it
+     * (a word keeps the comments inside it in its string, see tokenize), whitespace collapsed.
+     * Each piece between comments is decoded on its own, since a character reference never
+     * spans a comment in HTML: '&<!--x-->copy;' is the text '&copy;', not '©'.
+     *
+     * @param {string} text The token's string.
+     *
+     * @return {string} The key.
+     */
+    function textKey(text){
+        if (!/[&<>]/.test(text)){
+            return collapseWhitespace(text);
+        }
+        var finder = createFinder(text);
+        var pieces = [];
+        var position = 0;
+        var commentStart = text.indexOf('<!--');
+        while (commentStart !== -1){
+            var commentEnd = endOfComment(text, commentStart, finder);
+            pieces.push(canonicalText(text.slice(position, commentStart)));
+            position = commentEnd === -1 ? text.length : commentEnd;
+            commentStart = text.indexOf('<!--', position);
+        }
+        pieces.push(canonicalText(text.slice(position)));
+        return collapseWhitespace(pieces.join(''));
     }
 
     /**
@@ -949,17 +1268,16 @@
             }
         }
 
-        // If the token is any other element, just grab the tag name.
-        var tagName = /^<([^\s>]+)[\s>]/.exec(token);
-        if (tagName){
-            return '<' + (tagName[1].toLowerCase()) + '>';
+        // If the token is any other markup, just grab the tag name.
+        if (token[0] === '<' && /[A-Za-z\/!?]/.test(token.charAt(1))){
+            var tagName = /^<([^\s>]+)[\s>]/.exec(token);
+            if (tagName){
+                return '<' + asciiLowerCase(tagName[1]) + '>';
+            }
         }
 
-        // Otherwise, the token is text, collapse the whitespace.
-        if (token) {
-            return token.replace(/(\s+|&nbsp;|&#160;)/g, ' ');
-        }
-        return token;
+        // Otherwise, the token is text.
+        return textKey(token);
     }
 
     /**
@@ -1041,19 +1359,24 @@
      */
     function linkContentKey(content){
         var finder = createFinder(content);
+        var elements = createElementReader(content, finder);
         var parts = [];
         var textStart = 0;
         var lessThan = content.indexOf('<');
         while (lessThan !== -1){
             var markupEnd = -1;
-            var next = content.charAt(lessThan + 1);
-            if (content.startsWith('<!--', lessThan)){
-                markupEnd = endOfComment(content, lessThan, finder);
-                if (markupEnd !== -1){
-                    parts.push(canonicalText(content.slice(textStart, lessThan)));
+            var markup = readMarkupAt(content, lessThan, false, finder);
+            if (markup && markup.kind === MarkupKind.comment){
+                markupEnd = markup.end;
+                parts.push(canonicalText(content.slice(textStart, lessThan)));
+            } else if (markup && markup.kind === MarkupKind.tag){
+                markupEnd = markup.end;
+                var tag = markup.tag;
+                if (tag.complete && !tag.isEndTag && RAW_TEXT_TAG_NAMES.has(tag.name)){
+                    // A raw text child (a script in the link) is markup as a whole, not text.
+                    var rawText = elements.endOfRawTextElement(tag.name, tag.end);
+                    markupEnd = rawText ? rawText.end : content.length;
                 }
-            } else if (/[A-Za-z]/.test(next) || (next === '/' && /[A-Za-z]/.test(content.charAt(lessThan + 2)))){
-                markupEnd = endOfTag(content, lessThan, finder);
                 parts.push(canonicalText(content.slice(textStart, lessThan)),
                     content.slice(lessThan, markupEnd));
             }
@@ -2114,10 +2437,52 @@
      * @return {string} The rendering of the list of operations.
      */
     function render(beforeTokens, afterTokens, operations, dataPrefix, className, atomicTagNames){
-        return operations.reduce(function(rendering, op, index){
-            return rendering + OPS[op.action](op, beforeTokens, afterTokens, index, dataPrefix,
+        var lastBefore = beforeTokens[beforeTokens.length - 1];
+        var lastAfter = afterTokens[afterTokens.length - 1];
+        var heldBefore = lastBefore && lastBefore.unterminated ? lastBefore : null;
+        var heldAfter = lastAfter && lastAfter.unterminated ? lastAfter : null;
+        var renderedBefore = heldBefore ? beforeTokens.slice(0, -1) : beforeTokens;
+        var renderedAfter = heldAfter ? afterTokens.slice(0, -1) : afterTokens;
+        var rendering = operations.reduce(function(rendering, op, index){
+            return rendering + OPS[op.action](op, renderedBefore, renderedAfter, index, dataPrefix,
                     className, atomicTagNames);
         }, '');
+        return rendering + unterminatedEnding(heldBefore, heldAfter, beforeTokens.length - 1,
+            operations);
+    }
+
+    /**
+     * The ending of a rendering whose documents end in an unterminated token (see
+     * createUnterminatedToken). In HTML such a token takes the rest of the document: whatever
+     * the rendering put after it would be read as part of it - a quote in the next marker's
+     * attribute could close its open attribute value and turn the text after it into live
+     * markup, and an unclosed comment or raw text element would hide the rest of the diff. So
+     * the token is never wrapped and is emitted last, and at most one is emitted: the after
+     * document's, or else the deleted before document's. Neither shows anything in a browser
+     * (the input ends inside it), so dropping the before document's when both exist hides
+     * nothing.
+     *
+     * @param {Object|null} heldBefore The before document's unterminated last token, or null.
+     * @param {Object|null} heldAfter The after document's unterminated last token, or null.
+     * @param {number} lastBeforeIndex The index of the before document's last token.
+     * @param {Array.<Object>} operations The operations.
+     *
+     * @return {string} The text to end the rendering with.
+     */
+    function unterminatedEnding(heldBefore, heldAfter, lastBeforeIndex, operations){
+        if (heldAfter){
+            return heldAfter.string;
+        }
+        if (!heldBefore){
+            return '';
+        }
+        // Equal operations render the after document's tokens: an unterminated before token
+        // matched with an after token is already rendered as that token.
+        var isMatched = operations.some(function(op){
+            return op.action === 'equal' && op.startInBefore <= lastBeforeIndex &&
+                lastBeforeIndex <= op.endInBefore;
+        });
+        return isMatched ? '' : heldBefore.string;
     }
 
     /**
@@ -2165,13 +2530,5 @@
     diff.calculateOperations = calculateOperations;
     diff.renderOperations = renderOperations;
 
-    if (typeof define === 'function'){
-        define([], function(){
-          return diff;
-        });
-    } else if (typeof module !== 'undefined' && module !== null){
-        module.exports = diff;
-    } else {
-        this.htmldiff = diff;
-    }
-}).call(this);
+    return diff;
+});
