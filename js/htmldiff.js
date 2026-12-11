@@ -68,9 +68,27 @@
      * Regular expression to check atomic tags.
      * @see function diff.
      */
-    var atomicTagsRegExp;
     // Added head and style (for style tags inside the body)
-    var defaultAtomicTagsRegExp = new RegExp('^<(iframe|object|math|svg|script|video|head|style|a)\b');
+    var defaultAtomicTagsRegExp = createAtomicTagsRegExp('iframe,object,math,svg,script,video,head,style,a');
+    var atomicTagsRegExp = defaultAtomicTagsRegExp;
+
+    /**
+     * Creates the regular expression that recognizes the start of an atomic tag.
+     *
+     * The tag name must be followed by whitespace or '>', so that the name has to match
+     * exactly: 'a' must match '<a href="…">' but not '<article>', '<aside>', '<abbr>',
+     * '<address>' or a custom element such as '<a-card>'. Tag names are matched
+     * case-insensitively, as HTML does. A self-closing form such as '<svg/>' has no content to
+     * keep together and is tokenized as an ordinary tag.
+     *
+     * @param {string} atomicTags Comma separated list of tag names, e.g. 'head,script,style'.
+     *
+     * @return {RegExp} The regular expression; its first group is the tag name.
+     */
+    function createAtomicTagsRegExp(atomicTags){
+        var names = atomicTags.replace(/\s*/g, '').replace(/,/g, '|');
+        return new RegExp('^<(' + names + ')(?=[\\s>])', 'i');
+    }
     
     /**
      * Checks if the current word is the beginning of an atomic tag. An atomic tag is one whose
@@ -84,7 +102,7 @@
      */
     function isStartOfAtomicTag(word){
         var result = atomicTagsRegExp.exec(word);
-        return result && result[1];
+        return result && result[1].toLowerCase();
     }
 
     /**
@@ -98,7 +116,7 @@
      *    false otherwise.
      */
     function isEndOfAtomicTag(word, tag){
-        return word.substring(word.length - tag.length - 2) === ('</' + tag);
+        return word.substring(word.length - tag.length - 2).toLowerCase() === ('</' + tag);
     }
 
     /**
@@ -179,7 +197,9 @@
             var char = html[i];
             switch (mode){
                 case 'tag':
-                    var atomicTag = isStartOfAtomicTag(currentWord);
+                    // Include the current character: the tag name only counts as an atomic
+                    // tag's name once the character after it shows that the name has ended.
+                    var atomicTag = isStartOfAtomicTag(currentWord + char);
                     if (atomicTag){
                         mode = 'atomic_tag';
                         currentAtomicTag = atomicTag;
@@ -288,10 +308,18 @@
             return '<img src="' + img[1] + '">';
         }
         
-        // If the token is an a element, grab it's data attribute to include in the key.
-        var a = /^<a.*href=['"]([^"']*)['"]/.exec(token);
+        // If the token is an a element, its key is its address and its text: a link whose text
+        // changed is a changed link even when its address didn't. Other attributes (name, class,
+        // target) and whitespace in the text don't count.
+        var a = linkKey(token);
         if (a) {
-            return '<a href="' + a[1] + '"></a>';
+            return a;
+        }
+
+        // A link start tag on its own (when 'a' is not an atomic tag): its address is its key.
+        var aStart = /^<a\s[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(token);
+        if (aStart) {
+            return '<a href="' + (aStart[1] !== undefined ? aStart[1] : aStart[2]) + '"></a>';
         }
 
         // If the token is an object element, grab it's data attribute to include in the key.
@@ -330,6 +358,25 @@
             return token.replace(/(\s+|&nbsp;|&#160;)/g, ' ');
         }
         return token;
+    }
+
+    /**
+     * The key of a link token: its href and its text with whitespace collapsed and trimmed.
+     *
+     * @param {string} token The token to create the key for.
+     *
+     * @return {string|null} The key, or null if the token is not a whole <a> element.
+     */
+    function linkKey(token){
+        var startTag = /^<a(?:\s[^>]*)?>/i.exec(token);
+        if (!startTag || !/<\/a\s*>$/i.test(token)){
+            return null;
+        }
+        var href = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(startTag[0]);
+        var address = href ? (href[1] !== undefined ? href[1] : href[2] !== undefined ? href[2] : href[3]) : '';
+        var inner = token.slice(startTag[0].length, token.toLowerCase().lastIndexOf('</a'));
+        var text = inner.replace(/(\s+|&nbsp;|&#160;)/g, ' ').trim();
+        return '<a href="' + address + '">' + text + '</a>';
     }
 
     /**
@@ -960,7 +1007,7 @@
 
         // Enable user provided atomic tag list.
         atomicTags ? 
-            (atomicTagsRegExp = new RegExp('^<(' + atomicTags.replace(/\s*/g, '').replace(/,/g, '|') + ')\b'))
+            (atomicTagsRegExp = createAtomicTagsRegExp(atomicTags))
             : (atomicTagsRegExp = defaultAtomicTagsRegExp);
 
         before = htmlToTokens(before);

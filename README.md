@@ -2,6 +2,42 @@
 
 Diff and markup HTML with `<ins>` and `<del>` tags.
 
+This is a maintained fork of [idesis-gmbh/htmldiff.js](https://github.com/idesis-gmbh/htmldiff.js)
+(published as `node-htmldiff`), whose last release, 0.9.4, was in August 2022. It fixes
+defects that made 0.9.4 silently leave changes unmarked; see *Changes in this fork*.
+
+## Changes in this fork
+
+### Atomic tags match their exact name
+
+0.9.4 recognized atomic tags with the pattern `^<(iframe|…|style|a)`, which has no boundary
+after the name. `a` therefore also matched `<article>`, `<aside>`, `<abbr>` and `<address>`.
+Everything from such a tag to the next `</a` became a single token, compared only by its tag
+name, so **every change inside it was dropped**: the output showed the new text with no
+`<ins>` or `<del>`. A document wrapped in `<article>` could lose its changes for hundreds of
+kilobytes.
+
+An unreleased upstream commit (February 2023) tried to add the boundary as `'\b'` inside a
+JavaScript string, which is a backspace character, not a regular-expression word boundary. That
+disabled atomic tags entirely and fails 13 of the package's own tests.
+
+In this fork a tag name must be followed by whitespace or `>`, so `a` matches `<a href="…">`
+and `<a>` only. Names are matched case-insensitively. The same rule applies to a list passed as
+`atomicTags`. A self-closing form such as `<svg/>` is tokenized as an ordinary tag.
+
+### A link's text is part of its identity
+
+0.9.4 compared links by their `href` alone, so a change to a link's text with an unchanged
+address (`Section 3.3.5` → `Section 3.3.6`) was not shown, and a bookmark anchor without an
+`href` (`<a name="…">text</a>`) never showed a change at all. Links are now compared by their
+`href` and their text, with whitespace collapsed; a changed link shows as the old link deleted
+and the new one inserted. Other attributes (`name`, `class`, `target`) still don't count.
+
+### Tokenizing before diffing
+
+`diff.htmlToTokens` threw a `TypeError` when called before the first `diff` call. It now uses
+the default atomic tags.
+
 
 ## Origin
 
@@ -63,9 +99,10 @@ of these three parameters it will be ignored:
 - `atomicTags` (string) Comma separated list of tag names. The list has to be in the form 
   `tag1,tag2,...` e. g. `head,script,style`. An atomic tag is one whose child nodes should 
   not be compared - the entire tag should be treated as one token. This is useful for tags 
-  where it does not make sense to insert `<ins>` and `<del>` tags. If not used, the default 
-  list will be used:
-  `iframe,object,math,svg,script,video,head,style`.
+  where it does not make sense to insert `<ins>` and `<del>` tags. Each name must match a
+  tag name exactly (case-insensitively): `a` matches `<a href="…">` but not `<article>`. If
+  not used, the default list will be used:
+  `iframe,object,math,svg,script,video,head,style,a`.
 
 
 ### Example
