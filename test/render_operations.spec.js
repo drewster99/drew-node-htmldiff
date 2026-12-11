@@ -124,7 +124,7 @@ describe('renderOperations', function(){
 
             res = cut(before, after);
 
-            expect(res).to.equal('text');
+            expect(res).to.equal('text ');
         });
     });
 

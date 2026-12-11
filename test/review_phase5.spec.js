@@ -6,9 +6,20 @@ describe('Review fixes, Phase 5: rendering', function(){
         diff = require('../js/htmldiff');
     });
 
-    // 5.1 (keep inserted whitespace) is not fixed: it conflicts with the existing test
-    // 'renderOperations empty tokens should not be wrapped', which expects inserted trailing
-    // whitespace to be dropped. This guard covers the deleted side, which is correct today.
+    // 5.1: whitespace that only one side has gets no marker, but the after side's whitespace is
+    // still text of the new document and is emitted; the before side's is not.
+    describe('5.1 whitespace that only the after text has', function(){
+        it('should keep whitespace inserted inside <pre>', function(){
+            expect(diff('<pre>x</pre>', '<pre>x </pre>')).to.equal('<pre>x </pre>');
+        });
+
+        it('should keep whitespace inserted between elements', function(){
+            expect(diff('<p>x</p>', '<p>x</p>\n<p>y</p>')).to.equal('<p>x</p>\n' +
+                '<p data-diff-node="ins" data-operation-index="1">' +
+                '<ins data-operation-index="1">y</ins></p>');
+        });
+    });
+
     describe('5.1 whitespace that only the before text has', function(){
         it('should not emit whitespace that only the before text has', function(){
             expect(diff('<pre>x </pre>', '<pre>x</pre>')).to.equal('<pre>x</pre>');

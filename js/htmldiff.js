@@ -1602,15 +1602,16 @@
         }
 
         return wrapper.combine(function(segment){
-            if (segment.isWrappable){
-                var val = segment.tokens.join('');
-                if (val.trim()){
-                    return '<' + tag + attrs + '>' + val + '</' + tag + '>';
-                }
-            } else {
-                return segment.tokens.join('');
+            var val = segment.tokens.join('');
+            if (!segment.isWrappable){
+                return val;
             }
-            return '';
+            if (val.trim()){
+                return '<' + tag + attrs + '>' + val + '</' + tag + '>';
+            }
+            // Whitespace alone gets no marker, but the after document's whitespace is still its
+            // text (it matters in <pre> and between elements); the before document's is gone.
+            return tag === 'ins' ? val : '';
         }, function(openingTag){
             var dataAttrs = ' data-diff-node="' + tag + '"';
             dataAttrs += ' data-' + dataPrefix + 'operation-index="' + opIndex + '"';

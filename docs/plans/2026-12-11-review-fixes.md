@@ -86,9 +86,11 @@ DPLA v1 → v2: `del 22 wifi dels 11`, output byte-identical to before Phase 4, 
 | 5.3 | Tag pairing is case-sensitive and splits on spaces only (`<P>…</p>`, `<p\nclass=x>`) (K18) | Parse the tag name once (case-insensitive, any whitespace) |
 | 5.4 | `isSingleWhitespace` tests an array of objects, so the whitespace merge in `calculateOperations` never runs (K17) | Test the token string. If this changes the output of an existing test, stop and report |
 
-Result: 5.1 is not fixed. Emitting the after side's whitespace makes the existing test
-`renderOperations empty tokens should not be wrapped` fail (it expects `text` → `text ` to render
-`text`); the fix is reverted pending a decision. 5.2–5.4 are fixed. 5.4 changes no existing test
+Result: 5.1–5.4 are fixed. 5.1 changed one existing test, with Andrew's permission (decision
+below): `renderOperations empty tokens should not be wrapped` now expects `text` → `text ` to
+render `text ` (it had pinned the lost whitespace). DPLA v1 → v2 after 5.1: `del 22 wifi dels 11`;
+the output differs from before only by 120 added whitespace characters (the after document's
+newlines and tabs between inserted elements); with whitespace removed it is byte-identical. 5.4 changes no existing test
 and no output: the matcher never starts a match at a whitespace key, so with the library's own
 tokens a single-whitespace `equal` cannot occur; only caller-made tokens reach the merge.
 DPLA v1 → v2: `del 22 wifi dels 11`, output byte-identical to before Phase 5, 2,239 ms.
