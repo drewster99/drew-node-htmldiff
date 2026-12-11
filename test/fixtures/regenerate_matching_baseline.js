@@ -25,4 +25,5 @@ cases.forEach(function(testCase, index){
 });
 
 fs.writeFileSync(fixturePath, JSON.stringify(cases) + '\n');
-console.log(changed.length + ' case(s) changed' + (changed.length ? ': ' + changed.join(', ') : ''));
+console.log(changed.length + ' case(s) changed' +
+    (changed.length ? ': ' + changed.join(', ') : ''));
