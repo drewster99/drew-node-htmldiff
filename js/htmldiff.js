@@ -647,6 +647,209 @@
     }
 
     /**
+     * Parses the start tag at the beginning of a token into its name and attributes, the way an
+     * HTML parser reads them, so that every key reads an attribute from the attribute itself:
+     * never from inside another attribute's value (title=" href=x"), never from a longer name
+     * (data-src, data-href), and whatever the case of the names or the quoting of the value.
+     *
+     * The tag ends where endOfTag says it does, so the keys and the tokenizer agree on it.
+     *
+     * @param {string} token The token to inspect.
+     *
+     * @return {Object|null} null if the token does not begin with a start tag; otherwise
+     *    {name, end, attributes}: the lower-case tag name, the index just after the start tag,
+     *    and the attributes in document order, each {name, value, removalStart, end} where name
+     *    is lower-case, value is the raw value text ('' for a valueless attribute), and
+     *    [removalStart, end) spans the attribute with the whitespace before it.
+     */
+    function parseStartTag(token){
+        if (token[0] !== '<' || !/[A-Za-z]/.test(token.charAt(1))){
+            return null;
+        }
+        TAG_NAME.lastIndex = 1;
+        var nameEnd = 1 + TAG_NAME.exec(token)[0].length;
+        var end = endOfTag(token, 0, createFinder(token));
+        var limit = token[end - 1] === '>' ? end - 1 : end;
+        var attributes = [];
+        var i = nameEnd;
+        while (i < limit){
+            var removalStart = i;
+            while (i < limit && (isHTMLWhitespace(token[i]) || token[i] === '/')){
+                i++;
+            }
+            if (i >= limit){
+                break;
+            }
+            // As in HTML, an '=' that starts a name is part of the name.
+            var attributeNameStart = i;
+            i++;
+            while (i < limit && !isHTMLWhitespace(token[i]) && token[i] !== '/' && token[i] !== '='){
+                i++;
+            }
+            var attributeName = token.slice(attributeNameStart, i).toLowerCase();
+            var afterName = i;
+            while (i < limit && isHTMLWhitespace(token[i])){
+                i++;
+            }
+            var value = '';
+            if (token[i] === '=' && i < limit){
+                i++;
+                while (i < limit && isHTMLWhitespace(token[i])){
+                    i++;
+                }
+                var quote = token[i];
+                if (quote === '"' || quote === '\''){
+                    var close = token.indexOf(quote, i + 1);
+                    // An unclosed quote ends with the tag, as endOfTag ends the tag at '>'.
+                    var valueEnd = close === -1 || close >= limit ? limit : close;
+                    value = token.slice(i + 1, valueEnd);
+                    i = valueEnd === limit ? limit : valueEnd + 1;
+                } else {
+                    var valueStart = i;
+                    while (i < limit && !isHTMLWhitespace(token[i])){
+                        i++;
+                    }
+                    value = token.slice(valueStart, i);
+                }
+            } else {
+                // A valueless attribute: the whitespace after it belongs to the next one.
+                i = afterName;
+            }
+            attributes.push({name: attributeName, value: value, removalStart: removalStart, end: i});
+        }
+        return {name: token.slice(1, nameEnd).toLowerCase(), end: end, attributes: attributes};
+    }
+
+    /**
+     * Finds an attribute of a parsed start tag. HTML keeps the first of two same-named
+     * attributes and ignores the rest, so this does too.
+     *
+     * @param {Object} startTag A start tag from parseStartTag.
+     * @param {string} name The lower-case attribute name.
+     *
+     * @return {Object|null} The attribute, or null if the tag does not have it, so that callers
+     *    can tell an absent attribute from an empty one.
+     */
+    function findAttribute(startTag, name){
+        for (var i = 0; i < startTag.attributes.length; i++){
+            if (startTag.attributes[i].name === name){
+                return startTag.attributes[i];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Reads the value of an attribute of a parsed start tag as the browser does, with its
+     * character references decoded, so that src="a&amp;b" and src="a&#38;b" are one address.
+     *
+     * @param {Object} startTag A start tag from parseStartTag.
+     * @param {string} name The lower-case attribute name.
+     *
+     * @return {string|null} The decoded value ('' for a valueless attribute), or null if the
+     *    tag does not have the attribute.
+     */
+    function attributeValue(startTag, name){
+        var attribute = findAttribute(startTag, name);
+        return attribute ? decodeCharacterReferences(attribute.value) : null;
+    }
+
+    /**
+     * Finds the end tag that closes a whole-element token, the kind only atomic elements
+     * produce: the token begins with the element's start tag and ends with '</name' and
+     * optional whitespace and '>', in any case, after the start tag. A lone start tag is not a
+     * whole element, even one whose unquoted value ends in '</name>'.
+     *
+     * Compares from the end of the token rather than with a regex, so it is linear however
+     * many '</' the token contains.
+     *
+     * @param {string} token The token to inspect.
+     * @param {Object} startTag The token's start tag from parseStartTag.
+     *
+     * @return {number} The index of the end tag's '<', or -1 if the token is not a whole element.
+     */
+    function endTagStartOfWholeElement(token, startTag){
+        if (token[token.length - 1] !== '>'){
+            return -1;
+        }
+        var i = token.length - 2;
+        while (i >= 0 && isHTMLWhitespace(token[i])){
+            i--;
+        }
+        var endTagStart = i + 1 - (2 + startTag.name.length);
+        if (endTagStart < startTag.end || token.slice(endTagStart, endTagStart + 2) !== '</' ||
+                token.slice(endTagStart + 2, i + 1).toLowerCase() !== startTag.name){
+            return -1;
+        }
+        return endTagStart;
+    }
+
+    /**
+     * Character references decoded in keys: decimal and hexadecimal numeric references, and the
+     * named references HTML authors commonly use for text. A named reference needs its ';' -
+     * in an attribute value, HTML leaves '&ampx' undecoded - so decoding never makes two
+     * different texts equal. Numeric references may omit it, as in HTML.
+     */
+    var CHARACTER_REFERENCE = /&(?:#[xX]([0-9A-Fa-f]+);?|#([0-9]+);?|(amp|AMP|lt|LT|gt|GT|quot|QUOT|apos|nbsp);)/g;
+
+    /**
+     * The characters of the named references in CHARACTER_REFERENCE.
+     */
+    var NAMED_CHARACTER_REFERENCES = {amp: '&', AMP: '&', lt: '<', LT: '<', gt: '>', GT: '>',
+        quot: '"', QUOT: '"', apos: '\'', nbsp: ' '};
+
+    /**
+     * Decodes character references, so that keys compare what the reader sees rather than how
+     * it was spelled ('&amp;', '&#38;' and '&#x26;' are one character).
+     *
+     * @param {string} text Text or an attribute value.
+     *
+     * @return {string} The text with its references replaced by their characters. A numeric
+     *    reference to no character (zero, a surrogate, beyond U+10FFFF) becomes U+FFFD, as in
+     *    HTML.
+     */
+    function decodeCharacterReferences(text){
+        if (text.indexOf('&') === -1){
+            return text;
+        }
+        return text.replace(CHARACTER_REFERENCE, function(match, hex, decimal, name){
+            if (name){
+                return NAMED_CHARACTER_REFERENCES[name];
+            }
+            var codePoint = hex ? parseInt(hex, 16) : parseInt(decimal, 10);
+            if (!(codePoint > 0 && codePoint <= 0x10FFFF) ||
+                    (codePoint >= 0xD800 && codePoint <= 0xDFFF)){
+                return '�';
+            }
+            return String.fromCodePoint(codePoint);
+        });
+    }
+
+    /**
+     * Writes text in one canonical spelling: references decoded, then only '&', '<' and '>'
+     * escaped. Decoded text could otherwise look like markup ('&lt;b&gt;' would read as '<b>').
+     *
+     * @param {string} text Text between tags.
+     *
+     * @return {string} The canonical text.
+     */
+    function canonicalText(text){
+        return decodeCharacterReferences(text).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
+
+    /**
+     * Collapses each run of whitespace to one space, so that keys ignore how content is wrapped.
+     *
+     * @param {string} text The text to collapse.
+     *
+     * @return {string} The collapsed text.
+     */
+    function collapseWhitespace(text){
+        return text.replace(/\s+/g, ' ');
+    }
+
+    /**
      * Creates a key that should be used to match tokens. This is useful, for example, if we want
      * to consider two open tag tokens as equal, even if they don't have the same attributes. We
      * use a key instead of overwriting the token because we may want to render the original string
@@ -657,60 +860,17 @@
      * @return {string} The identifying key that should be used to match before and after tokens.
      */
     function getKeyForToken(token){
-        // A CDATA section is one token; its whole text is its key, so a change inside it shows.
+        // A CDATA section is one token, compared like an atomic element.
         if (token.startsWith('<![CDATA[')){
-            return token;
+            return collapseWhitespace(token);
         }
 
-        // A whole textarea element is compared by its text with whitespace collapsed: its
-        // content is what the reader sees, and diff markup cannot be shown inside it.
-        if (/^<textarea[\s>]/i.test(token) && /<\/textarea\s*>$/i.test(token)){
-            return token.replace(/\s+/g, ' ');
-        }
-
-        // If the token is an image element, grab it's src attribute to include in the key.
-        var img = /^<img.*src=['"]([^"']*)['"].*>$/.exec(token);
-        if (img) {
-            return '<img src="' + img[1] + '">';
-        }
-        
-        // If the token is an a element, its key is its address and its text: a link whose text
-        // changed is a changed link even when its address didn't. Other attributes (name, class,
-        // target) and whitespace in the text don't count.
-        var a = linkKey(token);
-        if (a) {
-            return a;
-        }
-
-        // A link start tag on its own (when 'a' is not an atomic tag): its address is its key.
-        var aStart = /^<a\s[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(token);
-        if (aStart) {
-            return '<a href="' + (aStart[1] !== undefined ? aStart[1] : aStart[2]) + '"></a>';
-        }
-
-        // If the token is an object element, grab it's data attribute to include in the key.
-        var object = /^<object.*data=['"]([^"']*)['"]/.exec(token);
-        if (object) {
-            return '<object src="' + object[1] + '"></object>';
-        }
-
-        // If it's a video, math or svg element, the entire token should be compared except the
-        // data-uuid.
-        if(/^<(svg|math|video)[\s>]/.test(token)) {
-            var uuid = token.indexOf('data-uuid="');
-            if (uuid !== -1) {
-                var start = token.slice(0, uuid);
-                var end = token.slice(uuid + 44);
-                return start + end;
-            } else {
-                return token;
-            } 
-        }
-
-        // If the token is an iframe element, grab it's src attribute to include in it's key.
-        var iframe = /^<iframe.*src=['"]([^"']*)['"].*>/.exec(token);
-        if (iframe) {
-            return '<iframe src="' + iframe[1] + '"></iframe>';
+        var startTag = parseStartTag(token);
+        if (startTag){
+            var elementKey = keyForElement(token, startTag);
+            if (elementKey !== null){
+                return elementKey;
+            }
         }
 
         // If the token is any other element, just grab the tag name.
@@ -727,22 +887,109 @@
     }
 
     /**
-     * The key of a link token: its href and its text with whitespace collapsed and trimmed.
+     * The key of a token that begins with a start tag, by the rules for its element. Values go
+     * into keys through JSON.stringify, so a quote in a value cannot make two keys collide.
      *
      * @param {string} token The token to create the key for.
+     * @param {Object} startTag The token's start tag from parseStartTag.
      *
-     * @return {string|null} The key, or null if the token is not a whole <a> element.
+     * @return {string|null} The key, or null if the token is a start tag compared by its tag
+     *    name alone.
      */
-    function linkKey(token){
-        var startTag = /^<a(?:\s[^>]*)?>/i.exec(token);
-        if (!startTag || !/<\/a\s*>$/i.test(token)){
-            return null;
+    function keyForElement(token, startTag){
+        var endTagStart = endTagStartOfWholeElement(token, startTag);
+        var address;
+        switch (startTag.name){
+        case 'img':
+            // An image is its address.
+            address = attributeValue(startTag, 'src');
+            return address === null ? null : '<img src=' + JSON.stringify(address) + '>';
+        case 'a':
+            if (endTagStart !== -1){
+                return linkKey(token, startTag, endTagStart);
+            }
+            // A link start tag on its own (when 'a' is not an atomic tag): its address.
+            address = attributeValue(startTag, 'href');
+            return address === null ? null : '<a href=' + JSON.stringify(address) + '></a>';
+        case 'object':
+            address = attributeValue(startTag, 'data');
+            if (address !== null){
+                return '<object src=' + JSON.stringify(address) + '></object>';
+            }
+            break;
+        case 'iframe':
+            address = attributeValue(startTag, 'src');
+            if (address !== null){
+                return '<iframe src=' + JSON.stringify(address) + '></iframe>';
+            }
+            break;
+        case 'svg':
+        case 'math':
+        case 'video':
+            // The entire token is compared except the data-uuid, which differs on every render.
+            var uuid = findAttribute(startTag, 'data-uuid');
+            return uuid ? token.slice(0, uuid.removalStart) + token.slice(uuid.end) : token;
         }
-        var href = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(startTag[0]);
-        var address = href ? (href[1] !== undefined ? href[1] : href[2] !== undefined ? href[2] : href[3]) : '';
-        var inner = token.slice(startTag[0].length, token.toLowerCase().lastIndexOf('</a'));
-        var text = inner.replace(/(\s+|&nbsp;|&#160;)/g, ' ').trim();
-        return '<a href="' + address + '">' + text + '</a>';
+        // Any other whole (atomic) element is compared by its text, so a change inside a
+        // script, style, head or caller-listed element shows.
+        return endTagStart === -1 ? null : collapseWhitespace(token);
+    }
+
+    /**
+     * The key of a whole link: whether it has an href and what it is, and its content. A link
+     * whose text changed is a changed link even when its address didn't; other attributes (name,
+     * class, target) don't count. In the content, text is compared in its canonical spelling,
+     * comments are ignored, inner tags (an image inside the link) count, and whitespace is
+     * collapsed and trimmed. The content is sliced from the original token: offsets from a
+     * lower-cased copy are wrong when lower-casing changes a length ('İ' becomes two characters).
+     *
+     * @param {string} token The whole <a> element.
+     * @param {Object} startTag The token's start tag from parseStartTag.
+     * @param {number} endTagStart The index of the token's '</a'.
+     *
+     * @return {string} The key.
+     */
+    function linkKey(token, startTag, endTagStart){
+        var address = attributeValue(startTag, 'href');
+        var opening = address === null ? '<a>' : '<a href=' + JSON.stringify(address) + '>';
+        return opening + linkContentKey(token.slice(startTag.end, endTagStart)) + '</a>';
+    }
+
+    /**
+     * The canonical form of a link's content, see linkKey. Tags and comments are found the way
+     * the tokenizer finds them, so a '<' that cannot start a tag is text.
+     *
+     * @param {string} content The markup between the link's start and end tags.
+     *
+     * @return {string} The canonical content.
+     */
+    function linkContentKey(content){
+        var finder = createFinder(content);
+        var parts = [];
+        var textStart = 0;
+        var lessThan = content.indexOf('<');
+        while (lessThan !== -1){
+            var markupEnd = -1;
+            var next = content.charAt(lessThan + 1);
+            if (content.startsWith('<!--', lessThan)){
+                markupEnd = endOfComment(content, lessThan, finder);
+                if (markupEnd !== -1){
+                    parts.push(canonicalText(content.slice(textStart, lessThan)));
+                }
+            } else if (/[A-Za-z]/.test(next) || (next === '/' && /[A-Za-z]/.test(content.charAt(lessThan + 2)))){
+                markupEnd = endOfTag(content, lessThan, finder);
+                parts.push(canonicalText(content.slice(textStart, lessThan)),
+                    content.slice(lessThan, markupEnd));
+            }
+            if (markupEnd === -1){
+                lessThan = content.indexOf('<', lessThan + 1);
+            } else {
+                textStart = markupEnd;
+                lessThan = content.indexOf('<', markupEnd);
+            }
+        }
+        parts.push(canonicalText(content.slice(textStart)));
+        return collapseWhitespace(parts.join('')).trim();
     }
 
     /**
