@@ -292,14 +292,47 @@
     }
 
     /**
-     * Checks if a tag is a void tag.
+     * The HTML elements that never have content or an end tag (the serialization list of the
+     * HTML standard). Their start tags need no slash, so they are recognized by name.
+     */
+    var VOID_ELEMENT_NAMES = new Set(['area', 'base', 'basefont', 'bgsound', 'br', 'col',
+        'embed', 'frame', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source',
+        'track', 'wbr']);
+
+    /**
+     * Checks if a tag is a void tag: a self-closing tag, or the start tag of an HTML void
+     * element with or without the slash. A void tag has no end tag to pair with, so it must
+     * stay out of tag pairing, and it is wrapped like text.
      *
      * @param {string} token The token to check.
      *
      * @return {boolean} True if the token is a void tag, false otherwise.
      */
     function isVoidTag(token){
-        return !!isTag(token) && /\/>\s*$/.test(token);
+        if (!isTag(token)){
+            return false;
+        }
+        var trimmed = token.trim();
+        return /\/>$/.test(trimmed) || VOID_ELEMENT_NAMES.has(startTagName(trimmed));
+    }
+
+    /**
+     * Reads a tag for pairing start tags with end tags. The name is parsed once,
+     * case-insensitively and up to any whitespace, so that `<P>` pairs with `</p>` and
+     * `<p\nclass=x>` with `</p>`.
+     *
+     * @param {string} token The token to read.
+     *
+     * @return {{name: string, isEndTag: boolean}|null} The lowercase tag name and whether the
+     *    token is an end tag, or null if the token takes no part in pairing (text, a void tag,
+     *    or markup that is not an element tag).
+     */
+    function pairingTag(token){
+        if (!isTag(token) || isVoidTag(token)){
+            return null;
+        }
+        var match = /^\s*<(\/?)([A-Za-z][^\s\/>]*)/.exec(token);
+        return match ? {name: match[2].toLowerCase(), isEndTag: match[1] === '/'} : null;
     }
 
     /**
@@ -1442,6 +1475,8 @@
         var postProcessed = [];
         var lastOp = {action: 'none'};
 
+        // Tests the token's string: the tokens are objects, so testing the token itself never
+        // matched and the merge below never ran.
         function isSingleWhitespace(op){
             if (op.action !== 'equal'){
                 return false;
@@ -1449,7 +1484,7 @@
             if (op.endInBefore - op.startInBefore !== 0){
                 return false;
             }
-            return /^\s$/.test(beforeTokens.slice(op.startInBefore, op.endInBefore + 1));
+            return /^\s$/.test(beforeTokens[op.startInBefore].string);
         }
 
         for (var i = 0; i < operations.length; i++){
@@ -1489,15 +1524,17 @@
                 insertedTag: false
             });
 
-            var tag = !isVoidTag(token) && isTag(token);
+            var tag = pairingTag(token);
             var lastEntry = data.tagStack[data.tagStack.length - 1];
             if (tag){
-                if (lastEntry && '/' + lastEntry.tag === tag){
+                if (lastEntry && tag.isEndTag && !lastEntry.isEndTag &&
+                        lastEntry.name === tag.name){
                     data.notes[lastEntry.position].insertedTag = true;
                     data.tagStack.pop();
                 } else {
                     data.tagStack.push({
-                        tag: tag,
+                        name: tag.name,
+                        isEndTag: tag.isEndTag,
                         position: index
                     });
                 }
