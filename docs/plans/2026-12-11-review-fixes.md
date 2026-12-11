@@ -52,6 +52,31 @@ DPLA v1 → v2: `del 22 wifi dels 11`, output byte-identical to before Phase 2, 
 | 4.2 | `toArray` recursion depth equals the number of matches (K1, C2) | Iterative in-order traversal |
 | 4.3 | Matching time is superlinear on many small changes (C2) | Measure after 4.1/4.2 with the reviewers' inputs; record numbers in this plan. A work bound with a whole-region replacement fallback is a design change: propose separately if still needed |
 
+Measured (`diff`, Node 22, one child process per input, `--max-old-space-size=4096`, peak RSS from
+`/usr/bin/time -l`; before → after Phase 4):
+
+| Input | Size | Time | Peak RSS |
+|---|---|---|---|
+| `w0 X w1 X …` → `… Y`, k = 2,000 | 15 KB | 1,549 ms → 109 ms | 769 MB → 61 MB |
+| k = 4,000 | 30 KB | 4,422 ms → 406 ms | 2,855 MB → 70 MB |
+| k = 8,000 | 61 KB | heap exhausted (4 GB) → 1,576 ms | 4,251 MB → 86 MB |
+| `<p>Paragraph N is a draft.</p>` × 32, draft → final | 1 KB | 12 ms → 5 ms | 49 MB → 50 MB |
+| × 64 | 2 KB | 28 ms → 13 ms | 52 MB → 49 MB |
+| × 128 | 4 KB | 141 ms → 59 ms | 70 MB → 52 MB |
+| × 256 | 8 KB | 1,679 ms → 388 ms | 101 MB → 55 MB |
+| × 512 | 16 KB | 5,687 ms → 3,193 ms | 152 MB → 56 MB |
+
+Memory is now linear. Time is still superlinear: about ×4 per doubling (quadratic) on the
+repeated-word input, about ×8 per doubling (cubic) on the paragraphs. Profile: `findBestMatch`
+rescans the whole remaining range for every match (quadratic in the number of matches); on the
+paragraphs each repeated token (`<p>`, `Paragraph`, `is`, `a`) has one candidate start per
+paragraph in every segment (a further factor of n); inserting each match into the unbalanced
+match tree walks a chain as long as the matches found so far (quadratic). Proposal, not done
+here: keep the matches in a list and sort once (matches from disjoint segments never cross, so
+the result is unchanged), and bound the candidate starts per segment with a whole-segment
+replacement when the bound is hit (the design change above).
+DPLA v1 → v2: `del 22 wifi dels 11`, output byte-identical to before Phase 4, 2,254 ms.
+
 ## Phase 5 — Rendering
 
 | # | Finding | Fix |

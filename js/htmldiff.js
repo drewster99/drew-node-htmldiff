@@ -335,24 +335,21 @@
      * A Match stores the information of a matching block. A matching block is a list of
      * consecutive tokens that appear in both the before and after lists of tokens.
      *
+     * A Match holds only indexes into the whole token lists, never the segment it was found in:
+     * every match lives until the diff is done, so a reference to its segment kept that
+     * segment's data alive too, and memory grew with the square of the input.
+     *
      * @param {number} startInBefore The index of the first token in the list of before tokens.
      * @param {number} startInAfter The index of the first token in the list of after tokens.
      * @param {number} length The number of consecutive matching tokens in this block.
-     * @param {Segment} segment The segment where the match was found.
      */
-    function Match(startInBefore, startInAfter, length, segment){
-        this.segment = segment;
+    function Match(startInBefore, startInAfter, length){
         this.length = length;
 
-        this.startInBefore = startInBefore + segment.beforeIndex;
-        this.startInAfter = startInAfter + segment.afterIndex;
+        this.startInBefore = startInBefore;
+        this.startInAfter = startInAfter;
         this.endInBefore = this.startInBefore + this.length - 1;
         this.endInAfter = this.startInAfter + this.length - 1;
-
-        this.segmentStartInBefore = startInBefore;
-        this.segmentStartInAfter = startInAfter;
-        this.segmentEndInBefore = (this.segmentStartInBefore + this.length) - 1;
-        this.segmentEndInAfter = (this.segmentStartInAfter + this.length) - 1;
     }
 
     /**
@@ -1096,22 +1093,52 @@
          * @return {Array.<Match>} An array containing the matches in the binary search tree.
          */
         toArray: function(){
-            function inOrder(node, nodes){
-                if (node){
-                    inOrder(node.left, nodes);
-                    nodes.push(node.value);
-                    inOrder(node.right, nodes);
+            // Iterative, with an explicit stack: the tree is as deep as the number of matches
+            // when changes are many and small, and a recursive traversal overflows the call stack.
+            var values = [];
+            var pending = [];
+            var node = this._root;
+            while (node || pending.length){
+                while (node){
+                    pending.push(node);
+                    node = node.left;
                 }
-                return nodes;
+                node = pending.pop();
+                values.push(node.value);
+                node = node.right;
             }
-
-            return inOrder(this._root, []);
+            return values;
         }
     };
 
 
     /**
-     * Finds and returns the best match between the before and after arrays contained in the segment
+     * Finds the first position in an ascending list of indexes that is at least the given index.
+     * Locations of a token are kept for the whole after list, so a segment selects its own by
+     * binary search instead of building a map of its range.
+     *
+     * @param {Array.<number>} indexes Ascending token indexes.
+     * @param {number} index The smallest index wanted.
+     *
+     * @return {number} The position in indexes of the first index not below index, or
+     *    indexes.length if there is none.
+     */
+    function firstPositionAtOrAfter(indexes, index){
+        var low = 0;
+        var high = indexes.length;
+        while (low < high){
+            var middle = (low + high) >>> 1;
+            if (indexes[middle] < index){
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
+    }
+
+    /**
+     * Finds and returns the best match between the before and after ranges of the segment
      * provided.
      *
      * @param {Segment} segment The segment in which to look for a match.
@@ -1124,13 +1151,14 @@
         var lastSpace = null;
         var bestMatch = null;
 
-        // Iterate through the entirety of the beforeTokens to find the best match.
-        for (var beforeIndex = 0; beforeIndex < beforeTokens.length; beforeIndex++){
+        // Iterate through the entire before range to find the best match.
+        for (var beforeIndex = segment.beforeStart; beforeIndex < segment.beforeEnd;
+                beforeIndex++){
             var lookBehind = false;
 
             // If the current best match is longer than the remaining tokens, we can bail because we
             // won't find a better match.
-            var remainingTokens = beforeTokens.length - beforeIndex;
+            var remainingTokens = segment.beforeEnd - beforeIndex;
             if (bestMatch && remainingTokens < bestMatch.length){
                 break;
             }
@@ -1158,32 +1186,35 @@
                 continue;
             }
 
-            // For each instance of the current token in afterTokens, let's see how big of a match
-            // we can build.
-            afterTokenLocations.forEach(function(afterIndex){
+            // For each instance of the current token in the after range, let's see how big of a
+            // match we can build.
+            for (var position = firstPositionAtOrAfter(afterTokenLocations, segment.afterStart);
+                    position < afterTokenLocations.length &&
+                    afterTokenLocations[position] < segment.afterEnd;
+                    position++){
                 // getFullMatch will see how far the current token match will go in both
                 // beforeTokens and afterTokens.
                 var bestMatchLength = bestMatch ? bestMatch.length : 0;
-                var match = getFullMatch(
-                        segment, beforeIndex, afterIndex, bestMatchLength, lookBehind);
+                var match = getFullMatch(segment, beforeIndex, afterTokenLocations[position],
+                        bestMatchLength, lookBehind);
 
                 // If we got a new best match, we'll save it aside.
                 if (match && match.length > bestMatchLength){
                     bestMatch = match;
                 }
-            });
+            }
         }
 
         return bestMatch;
     }
 
     /**
-     * Takes the start of a match, and expands it in the beforeTokens and afterTokens of the
+     * Takes the start of a match, and expands it in the before and after ranges of the
      * current segment as far as it can go.
      *
      * @param {Segment} segment The segment object to search within when expanding the match.
-     * @param {number} beforeStart The offset within beforeTokens to start looking.
-     * @param {number} afterStart The offset within afterTokens to start looking.
+     * @param {number} beforeStart The index within beforeTokens to start looking.
+     * @param {number} afterStart The index within afterTokens to start looking.
      * @param {number} minLength The minimum length match that must be found.
      * @param {boolean} lookBehind If true, attempt to match a whitespace token just before the
      *    beforeStart and afterStart tokens.
@@ -1197,7 +1228,7 @@
         // If we already have a match that goes to the end of the document, no need to keep looking.
         var minBeforeIndex = beforeStart + minLength;
         var minAfterIndex = afterStart + minLength;
-        if(minBeforeIndex >= beforeTokens.length || minAfterIndex >= afterTokens.length){
+        if(minBeforeIndex >= segment.beforeEnd || minAfterIndex >= segment.afterEnd){
             return;
         }
 
@@ -1212,14 +1243,14 @@
             }
         }
 
-        // Extend the current match as far foward as it can go, without overflowing beforeTokens or
-        // afterTokens.
+        // Extend the current match as far foward as it can go, without overflowing the before or
+        // after range.
         var searching = true;
         var currentLength = 1;
         var beforeIndex = beforeStart + currentLength;
         var afterIndex = afterStart + currentLength;
 
-        while (searching && beforeIndex < beforeTokens.length && afterIndex < afterTokens.length){
+        while (searching && beforeIndex < segment.beforeEnd && afterIndex < segment.afterEnd){
             var beforeWord = beforeTokens[beforeIndex].key;
             var afterWord = afterTokens[afterIndex].key;
             if (beforeWord === afterWord){
@@ -1234,7 +1265,7 @@
         // If we've been asked to look behind, it's because both beforeTokens and afterTokens may
         // have a whitespace token just behind the current match that was previously ignored. If so,
         // we'll expand the current match to include it.
-        if (lookBehind && beforeStart > 0 && afterStart > 0){
+        if (lookBehind && beforeStart > segment.beforeStart && afterStart > segment.afterStart){
             var prevBeforeKey = beforeTokens[beforeStart - 1].key;
             var prevAfterKey = afterTokens[afterStart - 1].key;
             if (prevBeforeKey === ' ' && prevAfterKey === ' '){
@@ -1244,17 +1275,18 @@
             }
         }
 
-        return new Match(beforeStart, afterStart, currentLength, segment);
+        return new Match(beforeStart, afterStart, currentLength);
     }
 
     /**
-     * Creates segment objects from the original document that can be used to restrict the area that
-     * findBestMatch and it's helper functions search to increase performance.
+     * Creates a segment: the area of the before and after documents that findBestMatch and its
+     * helper functions search. A segment runs from the given indexes to the ends of the token
+     * lists; findMatchingBlocks narrows it with subsegment.
      *
-     * @param {Array.<Token>} beforeTokens Tokens from the before document.
-     * @param {Array.<Token>} afterTokens Tokens from the after document.
+     * @param {Array.<Token>} beforeTokens All tokens of the before document.
+     * @param {Array.<Token>} afterTokens All tokens of the after document.
      * @param {number} beforeIndex The index within the before document where this segment begins.
-     * @param {number} afterIndex The index within the after document where this segment behinds.
+     * @param {number} afterIndex The index within the after document where this segment begins.
      *
      * @return {Segment} The segment object.
      */
@@ -1262,10 +1294,37 @@
         return {
             beforeTokens: beforeTokens,
             afterTokens: afterTokens,
-            beforeMap: createMap(beforeTokens),
             afterMap: createMap(afterTokens),
-            beforeIndex: beforeIndex,
-            afterIndex: afterIndex
+            beforeStart: beforeIndex,
+            beforeEnd: beforeTokens.length,
+            afterStart: afterIndex,
+            afterEnd: afterTokens.length
+        };
+    }
+
+    /**
+     * Creates a segment for part of another segment. It is index ranges over the same token
+     * lists and the same map of the whole after list, so that a subsegment costs constant
+     * memory: copying the token slices and mapping them for every segment kept memory and time
+     * growing with the square of the input.
+     *
+     * @param {Segment} segment The segment to narrow.
+     * @param {number} beforeStart The first index in the before range.
+     * @param {number} beforeEnd The index just past the before range.
+     * @param {number} afterStart The first index in the after range.
+     * @param {number} afterEnd The index just past the after range.
+     *
+     * @return {Segment} The narrowed segment.
+     */
+    function subsegment(segment, beforeStart, beforeEnd, afterStart, afterEnd){
+        return {
+            beforeTokens: segment.beforeTokens,
+            afterTokens: segment.afterTokens,
+            afterMap: segment.afterMap,
+            beforeStart: beforeStart,
+            beforeEnd: beforeEnd,
+            afterStart: afterStart,
+            afterEnd: afterEnd
         };
     }
 
@@ -1293,25 +1352,19 @@
             if (match && match.length){
                 // If there's an unmatched area at the start of the segment, create a new segment
                 // from that area and throw it into the segments array to get processed.
-                if (match.segmentStartInBefore > 0 && match.segmentStartInAfter > 0){
-                    var leftBeforeTokens = segment.beforeTokens.slice(
-                            0, match.segmentStartInBefore);
-                    var leftAfterTokens = segment.afterTokens.slice(0, match.segmentStartInAfter);
-
-                    segments.push(createSegment(leftBeforeTokens, leftAfterTokens,
-                            segment.beforeIndex, segment.afterIndex));
+                if (match.startInBefore > segment.beforeStart &&
+                        match.startInAfter > segment.afterStart){
+                    segments.push(subsegment(segment, segment.beforeStart, match.startInBefore,
+                            segment.afterStart, match.startInAfter));
                 }
 
-                // If there's an unmatched area at the end of the segment, create a new segment from that
-                // area and throw it into the segments array to get processed.
-                var rightBeforeTokens = segment.beforeTokens.slice(match.segmentEndInBefore + 1);
-                var rightAfterTokens = segment.afterTokens.slice(match.segmentEndInAfter + 1);
-                var rightBeforeIndex = segment.beforeIndex + match.segmentEndInBefore + 1;
-                var rightAfterIndex = segment.afterIndex + match.segmentEndInAfter + 1;
-
-                if (rightBeforeTokens.length && rightAfterTokens.length){
-                    segments.push(createSegment(rightBeforeTokens, rightAfterTokens,
-                            rightBeforeIndex, rightAfterIndex));
+                // If there's an unmatched area at the end of the segment, create a new segment from
+                // that area and throw it into the segments array to get processed.
+                var rightBeforeStart = match.endInBefore + 1;
+                var rightAfterStart = match.endInAfter + 1;
+                if (rightBeforeStart < segment.beforeEnd && rightAfterStart < segment.afterEnd){
+                    segments.push(subsegment(segment, rightBeforeStart, segment.beforeEnd,
+                            rightAfterStart, segment.afterEnd));
                 }
 
                 matches.add(match);
@@ -1347,7 +1400,7 @@
         var operations = [];
         var segment = createSegment(beforeTokens, afterTokens, 0, 0);
         var matches = findMatchingBlocks(segment);
-        matches.push(new Match(beforeTokens.length, afterTokens.length, 0, segment));
+        matches.push(new Match(beforeTokens.length, afterTokens.length, 0));
 
         for (var index = 0; index < matches.length; index++){
             var match = matches[index];
