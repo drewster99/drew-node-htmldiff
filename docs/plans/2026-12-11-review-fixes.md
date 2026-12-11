@@ -1,0 +1,87 @@
+# Review fixes (2026-12-11)
+
+Two independent reviews of commit `41ca241` (Codex; a fresh Claude Code session) found the
+issues below; each was reproduced with Node against `js/htmldiff.js`. Sources: C = Codex,
+K = Claude. Every fix gets a regression test written first and shown failing.
+
+Rules for every phase: existing tests are not modified or deleted (if a fix conflicts with an
+existing test, stop and report the conflict); `npm test` and `npm run make` (lint + build) pass;
+commit at the end of the phase.
+
+## Phase 1 — Caller options (security)
+
+| # | Finding | Fix |
+|---|---|---|
+| 1.1 | `className` is inserted into `class="…"` unescaped: `"><script>…` injects markup (C1, K4) | Escape `&`, `"`, `<`, `>` in the value |
+| 1.2 | `dataPrefix` is inserted into an attribute name unescaped, and `$&`/`$'` act as `String.replace` patterns (C1, K4) | Validate `^[A-Za-z0-9-]*$`, throw `TypeError` otherwise; replace with a function |
+| 1.3 | `atomicTags` is regex source: `a(` throws, `.` makes every one-letter tag atomic, `(a\|aa)+` backtracks exponentially, `x.note` matches `x-note` (C7, K5) | Split on commas, trim, require `^[A-Za-z][A-Za-z0-9-]*$` (throw `TypeError` otherwise), compare the parsed lowercase tag name against a `Set` — no caller text reaches `RegExp` |
+| 1.4 | The atomic-tag setting is module-global: a `diff` call with `atomicTags` changes later `htmlToTokens` calls (C18, K16) | Pass the configuration per call; `htmlToTokens(html, atomicTags?)` defaults to the default list |
+
+## Phase 2 — Tokenizer
+
+| # | Finding | Fix |
+|---|---|---|
+| 2.1 | A `>` inside a quoted attribute ends the tag; diff markup then lands inside the attribute and can turn inert attribute text into live markup (`<img onerror>`) (C4, K3) | Track `"…"` and `'…'` in tag mode; a tag ends only at an unquoted `>` |
+| 2.2 | A literal `<` in text starts a tag; changes after it are dropped or text from both sides is emitted (C9, K10) | Enter tag mode only when `<` is followed by `[A-Za-z/!?]` |
+| 2.3 | Atomic end detection: `</a >` and `</script >` not recognized; nested same-name elements (`svg` in `svg`) end at the inner close; `<!-- </a> -->` inside a link ends it; `<svg />` swallows the rest; an unclosed atomic tag swallows to the end of input (C8, K8) | Close on `</name\s*>`; count same-name nesting depth; skip comments while in an atomic element; a start tag ending in `/>` is complete; at end of input with no close, re-tokenize from after the start tag as ordinary markup |
+| 2.4 | Comments: `<!-->`/`<!--->` and an unterminated `<!--` swallow the rest; removing a comment leaves a token boundary on one side only, so `a<!-- -->b` → `ab` shows a change (C19, K9) | Follow the HTML comment-end rules; an unterminated comment is kept as text; text tokens on both sides of a removed comment are joined. Comments remain removed from the output (documented, tested behavior) |
+| 2.5 | `<![CDATA[ a > b ]]>` split at the first `>`; diff markup inserted inside CDATA (C10, K9) | A CDATA section is one token |
+| 2.6 | `<textarea>` content gets `<ins>`/`<del>` that the control shows as literal text (C10) | `textarea` joins the default atomic tags (whole-element key, see 3.2) |
+| 2.7 | Code points: emoji split into invalid UTF-16 halves; accented letters each become a token because the word class is `[\w\d#@]` (K14) | Iterate by code point; word characters are `[\p{L}\p{N}\p{M}_#@]` |
+| 2.8 | Quadratic tokenizer time: the atomic check runs on the growing tag for every character; `/--\>$/` on a growing comment; string concatenation (K2: 400 K-char `data:` image 13 s, 400 K-char comment 14 s, 80 K `<` 4.6 s) | Decide atomic/comment status once when the tag name ends; `endsWith`; build tokens from start index + `slice` |
+
+## Phase 3 — Comparison keys
+
+| # | Finding | Fix |
+|---|---|---|
+| 3.1 | Attribute lookups are unanchored and case-sensitive: `data-src` read as `src`, `href=` found inside another attribute's value, unquoted values ignored, `<IMG SRC>`/`<IFRAME SRC>`/`<SVG>` fall back to the tag-name key (C6, C11, K6, K11, K13) | One attribute parser (quoted, unquoted, empty, valueless; case-insensitive names; values taken from the parsed attribute, never from inside another value) used by every key |
+| 3.2 | Atomic `script`, `style`, `head` and custom atomic tags compare by tag name only: content changes dropped (C5, K7) | Any atomic token without a specific rule is keyed by its whole text with whitespace collapsed |
+| 3.3 | Link key: `<a>x</a>` vs `<a href="">x</a>` equal; entity spellings (`&amp;` vs `&#38;`, `&nbsp;`) differ; `<a title="İ">` breaks the inner-text slice because the offset comes from the lowercased string (C6, C17, K13) | Key records `href` presence and value from the parser; inner text with character references decoded and whitespace collapsed; offsets from the original string |
+| 3.4 | `data-uuid` removal assumes a fixed 44-character span; real content leaks out of or into the SVG/math/video key (C11, K15) | Remove exactly the parsed `data-uuid` attribute |
+| 3.5 | A non-atomic `<a href>` start tag key accepts `data-href` and requires quotes (K13) | Same parser |
+
+## Phase 4 — Matching (memory and time)
+
+| # | Finding | Fix |
+|---|---|---|
+| 4.1 | Every `Match` keeps its segment (copied token slices + two maps): a 62 KB input exhausts the heap (K1, C2) | Segments are index ranges over the original arrays; `Match` keeps no segment; maps are built per range without copying arrays |
+| 4.2 | `toArray` recursion depth equals the number of matches (K1, C2) | Iterative in-order traversal |
+| 4.3 | Matching time is superlinear on many small changes (C2) | Measure after 4.1/4.2 with the reviewers' inputs; record numbers in this plan. A work bound with a whole-region replacement fallback is a design change: propose separately if still needed |
+
+## Phase 5 — Rendering
+
+| # | Finding | Fix |
+|---|---|---|
+| 5.1 | A whitespace-only change is dropped from the output, losing the new text (`<pre>x</pre>` → `<pre>x </pre>` outputs `<pre>x</pre>`) (C12) | Emit the after side's whitespace even when no marker is drawn |
+| 5.2 | Void elements (`<br>`, `<img>` without `/`) wait for a closing tag in the pairing stack, so inserted `<br>` and its parent go unmarked (C13) | Recognize HTML void elements by lowercase name; keep them off the stack |
+| 5.3 | Tag pairing is case-sensitive and splits on spaces only (`<P>…</p>`, `<p\nclass=x>`) (K18) | Parse the tag name once (case-insensitive, any whitespace) |
+| 5.4 | `isSingleWhitespace` tests an array of objects, so the whitespace merge in `calculateOperations` never runs (K17) | Test the token string. If this changes the output of an existing test, stop and report |
+
+### Not fixed here (documented limitation)
+
+A tag replaced around unchanged text (`<p>x</p>` → `<div>x</div>` gives `<p><div>x</p></div>`) and
+a formatting-only change (removing `<b>` around unchanged text shows no marker) come from the
+algorithm matching text and tags independently (C3, K12). Fixing that needs structural matching
+of element pairs: a rewrite. It is documented in the README as a known limitation.
+
+## Phase 6 — CLI, typings, packaging, metadata
+
+| # | Finding | Fix |
+|---|---|---|
+| 6.1 | Empty input files rejected (C16, K) | A zero-byte read is a valid empty document |
+| 6.2 | Invalid `-t` and write failures crash with a stack trace (K) | Clear message, exit code 1 |
+| 6.3 | Output path can be one of the inputs (C14) | Reject when the output resolves to an input (`realpath`, and same device + inode when it exists) |
+| 6.4 | `htmldiff-cli.js` is git-ignored and never built on publish (C15, K) | `prepack` builds it; verify with `npm pack --dry-run` |
+| 6.5 | `files` ships `test/*` and `sample/*` (K) | Ship only `js/htmldiff.js`, `js/htmldiff.d.ts`, `htmldiff-cli.js`, `README.md`, `LICENSE` |
+| 6.6 | Typings omit exported helpers; typings, doc comment and CLI help list the default atomic tags without `a` (C20, K) | Declare `htmlToTokens` and token type; correct the lists; CLI version read from `package.json` |
+| 6.7 | Package identity | Name `drew-node-htmldiff`, version `1.0.0` (breaking: link keys, word tokens, option validation), repository/homepage/bugs → `github.com/drewster99/drew-node-htmldiff`, maintainer Andrew Benson; original author and contributors kept; `LICENSE` keeps idesis's notice and adds a line for the fork's changes |
+
+## Validation
+
+- Each finding above has a regression test that fails before its fix and passes after.
+- `npm test`, `npm run make`, `npm run testsample` pass; `npm pack --dry-run` lists exactly the
+  shipped files.
+- Performance: the reviewers' inputs (62 KB repeated-word change; 400 K-char `data:` image and
+  comment; 80 K `<`) finish, with times recorded here.
+- Real data: DPLA v1 → v2 still marks all 10 "Wi-Fi" removals; time recorded.
+- A second independent review (Codex + fresh Claude) of the finished fork finds no new High.
