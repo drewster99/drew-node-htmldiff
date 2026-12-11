@@ -173,6 +173,76 @@ a wrapper rename spanning the whole document (one large del/ins, correct); attri
 on a start tag (`<p class=a>` → `<p class=b>`: tag keys ignore most attributes; record what
 shows); the DPLA real-data output must still mark every Wi-Fi removal.
 
+Result: 7.1 and 7.2 are fixed, after matching, at the end of `calculateOperations` (matching and
+`test/fixtures/matching_baseline.json` are unchanged). Decisions:
+- One tag pairing, `tagPartners`, computed once per side with a stack: an end tag closes the
+  innermost open element of its name (elements left open inside it are unpaired, as an implied
+  end); an end tag with no open element of its name is unpaired. `TokenWrapper` now uses it too
+  (it paired only with the top of its stack, so a stray end tag inside an inserted element left
+  that element unmarked), so the renderer and the balancing cannot disagree.
+- 7.3 (added): an insertion or deletion that is not balanced is first slid, within the two
+  unchanged runs around it, to the nearest balanced position (the "slider" normalization of
+  line diffs; ties go earlier; each unchanged neighbour keeps at least one token). The matcher
+  often places an inserted paragraph one boundary off (`b</p> <p>` between `…<p>` and `c…`);
+  widening that would show an unchanged neighbouring paragraph as deleted and reinserted.
+- Then `balanceOperations` widens each remaining unbalanced change to the smallest range that
+  holds the partner of every tag inside it, on both sides: into an unchanged run only up to the
+  needed tag (the run is split; its two sides correspond one to one); rightwards into a later
+  change only up to the needed tag on that side (the remainder is a change of its own, so
+  renamed siblings `<p>a</p><p>b</p>` → `<div>a</div><div>b</div>` are separate changes, though
+  the matcher gave `</p><p>` → `</div><div>` as one replacement); leftwards into an earlier
+  change, which is balanced, whole. Changes that only touch stay separate (not merged: merging
+  would chain every renamed sibling into one change). Never outside the document. A tag with no
+  partner in its own document (input not properly nested) needs nothing and is emitted as
+  before.
+- Rendering is unchanged: a widened change is a replace, rendered as the existing `TokenWrapper`
+  does for any balanced run — deleted elements keep their tags with `data-diff-node="del"`,
+  their text in `<del>`; then the inserted side likewise. So `<p>x</p>` → `<div>x</div>` gives
+  `<p data-diff-node="del" data-operation-index="0"><del data-operation-index="0">x</del></p>`
+  `<div data-diff-node="ins" data-operation-index="0"><ins data-operation-index="0">x</ins></div>`,
+  not `<del><p>x</p></del>`: `<del>`/`<ins>` around `<li>`, `<tr>` or `<td>` is invalid there, and
+  an HTML parser moves it out of a table. Old tags appear only in elements marked deleted.
+- Attribute-only change of a start tag (`<p class="a">x</p>` → `<p class="b">x</p>`): the keys
+  are equal, the output is the after document `<p class="b">x</p>` with no marker. A changed
+  `href` on a non-atomic `<a>` is a key change and shows the whole element deleted and inserted.
+- Linear time: partners once per side; each token is scanned once when it joins a change; an
+  earlier change taken in is not rescanned; each slide step is O(1) (a count of tokens whose
+  partner is outside the run). Measured `calculateOperations` on nested `<span>` × n with the
+  outer element renamed (one change of the whole document): 40,003 tokens 24 ms, 80,003 47 ms,
+  160,003 92 ms, 320,003 191 ms, 640,003 378 ms. On DPLA v1 → v2 (184 K tokens) the added time is
+  within run-to-run noise of matching.
+
+Tests: `test/review_phase7.spec.js` (7.1, 7.2, 7.3 slides, edge cases, and for every baseline
+case, the 8 seeded random documents and 14 structural pairs in both directions: output properly
+nested, checked by an independent tokenizer in `test/helpers/structure.js`; every change balanced;
+both documents rebuilt). The 4.3 rebuild property in `test/review_phase4_autojunk.spec.js` is now
+the full structural form for every case (its "unbalanced: text and atomic tokens only" branch is
+gone). Remaining documented losses: comments (removed by the tokenizer), the before document's
+spelling of unchanged tokens, whitespace only the before document has (5.1), and, only for inputs
+that are not properly nested, the tags without a partner in their own document (compared
+without those tags). Before the fix 63 tests of the two specs failed. A scratch fuzz (6,000
+diffs of nested random documents, average 1,341 tokens, with renames, wraps, unwraps, inserts
+and deletes) found no failure; the old output was improperly nested in 2,898 of 3,000.
+
+Real data: DPLA v11 → v12 output byte-identical; "Botswana" and "Rwanda" each inside an `<ins>`.
+DPLA v1 → v2: `del 22 wifi dels 11` → `del 23 wifi dels 11` (`<ins>` 43 → 45), 1.8–2.2 s (2.0 s
+before); old output improperly nested (5 errors), new output properly nested, both sides rebuilt.
+Six changes differ, every other operation is identical:
+1. Inserted "Accessory Notifications Framework" / "Accessory Live Activities Framework"
+   definitions: the insertion began `</p> <p>…` (lone tags emitted unmarked); slid one token
+   later, the new paragraphs are marked as inserted elements. The adjacent "Wi-Fi " deletion is
+   unchanged.
+2. Inserted "Family Controls Framework" / "Forwarding Information": the insertion began inside
+   the next term's `<p>“<strong>`; slid earlier to begin at its own `<p>`.
+3. Inserted "Foveated Streaming Framework" / "Foveated Streaming Information": as 2.
+4. Deleted "FOSS" definition: the deletion left FOSS's own `<p>“<strong>` unmarked and deleted
+   the next paragraph's; slid earlier, the FOSS paragraph is one deleted element.
+5. `<strong>Section 3.3.8(J)</strong>` → `Section <strong>3.3.8(J)</strong>`: the old output had
+   no marker and an unclosed `<strong>` (bold to the end of the document); now one change, the
+   old strong element deleted, `Section ` and the new strong element inserted.
+6. Inserted "Attachment 13" heading: its `<h3>` was matched with Schedule 1's (tag keys ignore
+   attributes) and left unmarked; slid earlier, the new heading is an inserted element.
+
 ## Phase 6 — CLI, typings, packaging, metadata
 
 | # | Finding | Fix |

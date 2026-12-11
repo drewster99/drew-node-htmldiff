@@ -1,0 +1,304 @@
+// Structural checks shared by the specs: whether HTML is properly nested, and rebuilding either
+// document from a diff. Kept outside test/*.js so that mocha does not load it as a spec.
+var diff = require('../../js/htmldiff');
+
+var VOID_ELEMENT_NAMES = ['area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame',
+    'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr'];
+var RAW_TEXT_ELEMENT_NAMES = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe',
+    'noembed', 'noframes'];
+var TAG_START = /<(\/?)([A-Za-z][^\s\/>]*)/y;
+var INSERTED_OR_DELETED_TEXT = /^<(ins|del) data-operation-index="\d+">$/;
+var END_OF_INSERTED_OR_DELETED_TEXT = /^<\/(ins|del)>$/;
+var CHANGED_ELEMENT = / data-diff-node="(ins|del)" data-operation-index="\d+"/;
+var ELEMENT_TAG = /^<(\/?)([A-Za-z][^\s\/>]*)/;
+
+/**
+ * Lists where the element tags of an HTML string are not properly nested: an end tag that does
+ * not close the innermost open element, or an element never closed. Written independently of
+ * the library's tokenizer, so that the library cannot vouch for its own output. Comments,
+ * `<!…>` and `<?…>` markup are skipped; void elements and tags ending in `/>` are complete;
+ * the content of raw text elements (script, style, …) is skipped to their end tag; a `>`
+ * inside a quoted attribute value does not end a tag.
+ *
+ * @param {string} html The HTML to check.
+ *
+ * @return {Array.<string>} One message per problem; empty if properly nested.
+ */
+function nestingErrors(html){
+    var errors = [];
+    var open = [];
+    var index = 0;
+    while (index < html.length){
+        var lt = html.indexOf('<', index);
+        if (lt === -1){
+            break;
+        }
+        if (html.startsWith('<!--', lt)){
+            var commentEnd = html.indexOf('-->', lt + 4);
+            index = commentEnd === -1 ? html.length : commentEnd + 3;
+            continue;
+        }
+        if (html[lt + 1] === '!' || html[lt + 1] === '?'){
+            var markupEnd = html.indexOf('>', lt);
+            index = markupEnd === -1 ? html.length : markupEnd + 1;
+            continue;
+        }
+        TAG_START.lastIndex = lt;
+        var tag = TAG_START.exec(html);
+        if (!tag){
+            index = lt + 1;
+            continue;
+        }
+        var position = TAG_START.lastIndex;
+        var quote = null;
+        while (position < html.length && (quote || html[position] !== '>')){
+            var character = html[position];
+            if (quote){
+                if (character === quote){
+                    quote = null;
+                }
+            } else if (character === '"' || character === '\''){
+                quote = character;
+            }
+            position++;
+        }
+        if (position >= html.length){
+            errors.push('unterminated tag at ' + lt);
+            break;
+        }
+        index = position + 1;
+        var name = tag[2].toLowerCase();
+        var selfClosing = html[position - 1] === '/';
+        if (tag[1] === '/'){
+            var innermost = open.pop();
+            if (!innermost || innermost.name !== name){
+                errors.push('</' + name + '> at ' + lt + ' closes ' +
+                    (innermost ? '<' + innermost.name + '> from ' + innermost.at : 'nothing'));
+                if (innermost){
+                    open.push(innermost);
+                }
+            }
+        } else if (selfClosing || VOID_ELEMENT_NAMES.indexOf(name) !== -1){
+            continue;
+        } else if (RAW_TEXT_ELEMENT_NAMES.indexOf(name) !== -1){
+            var close = html.toLowerCase().indexOf('</' + name, index);
+            if (close === -1){
+                errors.push('<' + name + '> at ' + lt + ' never closed');
+                break;
+            }
+            index = html.indexOf('>', close) + 1;
+        } else {
+            open.push({name: name, at: lt});
+        }
+    }
+    open.forEach(function(element){
+        errors.push('<' + element.name + '> at ' + element.at + ' never closed');
+    });
+    return errors;
+}
+
+/**
+ * The document as the library reads it: its tokens joined. Comments are removed by the
+ * tokenizer (documented behavior), so they cannot be in the diff either.
+ */
+function readable(html, atomicTags){
+    return diff.htmlToTokens(html, atomicTags).map(function(token){
+        return token.string;
+    }).join('');
+}
+
+/**
+ * Rebuilds one side from a diff: drops the other side's <ins>/<del> elements and the
+ * elements marked with its data-diff-node (start tag to paired end tag, with content),
+ * unwraps this side's markers and removes the data-diff-node attributes.
+ *
+ * @param {string} output The diff.
+ * @param {string} side 'before' or 'after'.
+ * @param {string|null} atomicTags The atomic tags the diff was made with.
+ *
+ * @return {string} The rebuilt document.
+ */
+function reconstruct(output, side, atomicTags){
+    var dropped = side === 'before' ? 'ins' : 'del';
+    var strings = diff.htmlToTokens(output, atomicTags).map(function(token){
+        return token.string;
+    });
+    var kept = [];
+    for (var i = 0; i < strings.length; i++){
+        var string = strings[i];
+        var marker = INSERTED_OR_DELETED_TEXT.exec(string);
+        if (marker){
+            if (marker[1] === dropped){
+                do {
+                    i++;
+                } while (!END_OF_INSERTED_OR_DELETED_TEXT.test(strings[i]));
+            }
+            continue;
+        }
+        if (END_OF_INSERTED_OR_DELETED_TEXT.test(string)){
+            continue;
+        }
+        var changed = CHANGED_ELEMENT.exec(string);
+        if (changed && changed[1] === dropped){
+            var name = ELEMENT_TAG.exec(string)[2].toLowerCase();
+            var depth = 1;
+            while (depth){
+                i++;
+                var tag = ELEMENT_TAG.exec(strings[i]);
+                if (tag && tag[2].toLowerCase() === name && !/\/>\s*$/.test(strings[i])){
+                    depth += tag[1] === '/' ? -1 : 1;
+                }
+            }
+            continue;
+        }
+        kept.push(changed ? string.replace(CHANGED_ELEMENT, '') : string);
+    }
+    return kept.join('');
+}
+
+/**
+ * The keys of a document joined, without whitespace tokens. Keys, because an unchanged token
+ * is shown in the after document's spelling (the keys are equal); without whitespace, because
+ * whitespace that only the before document has gets no marker and is not shown (5.1), which
+ * also joins the words around it.
+ */
+function joinedKeys(html, atomicTags){
+    return diff.htmlToTokens(html, atomicTags).filter(function(token){
+        return token.key !== ' ';
+    }).map(function(token){
+        return token.key;
+    }).join('');
+}
+
+var DEFAULT_ATOMIC_TAGS = 'iframe,object,math,svg,script,video,head,style,a,textarea';
+
+function atomicTagNames(atomicTags){
+    return (atomicTags === null || atomicTags === undefined ? DEFAULT_ATOMIC_TAGS : atomicTags)
+        .split(',').map(function(name){
+            return name.trim().toLowerCase();
+        });
+}
+
+/**
+ * The keys of a document joined, without whitespace and without the element tags that have no
+ * partner in the document. A start tag's partner is the next end tag of the same name that
+ * closes it; an end tag closes the innermost open element of its name, leaving the elements
+ * opened inside it unpaired, and an end tag with no open element of its name is unpaired.
+ * Written independently of the library's pairing.
+ */
+function keysWithoutUnpairedTags(html, atomicTags){
+    var atomicNames = atomicTagNames(atomicTags);
+    var tokens = diff.htmlToTokens(html, atomicTags);
+    var paired = tokens.map(function(){
+        return false;
+    });
+    var open = [];
+    tokens.forEach(function(token, index){
+        var string = token.string.trim();
+        var tag = ELEMENT_TAG.exec(string);
+        if (!tag || string[string.length - 1] !== '>'){
+            return;
+        }
+        var name = tag[2].toLowerCase();
+        if (tag[1] !== '/'){
+            if (atomicNames.indexOf(name) === -1 && VOID_ELEMENT_NAMES.indexOf(name) === -1 &&
+                    !/\/>$/.test(string)){
+                open.push({name: name, index: index});
+            } else {
+                paired[index] = true;
+            }
+            return;
+        }
+        for (var depth = open.length - 1; depth >= 0; depth--){
+            if (open[depth].name === name){
+                paired[open[depth].index] = true;
+                paired[index] = true;
+                open.length = depth;
+                return;
+            }
+        }
+    });
+    return tokens.filter(function(token, index){
+        return token.key !== ' ' && (paired[index] || !ELEMENT_TAG.test(token.string.trim()));
+    }).map(function(token){
+        return token.key;
+    }).join('');
+}
+
+/**
+ * Checks that both documents can be rebuilt from their diff, structure included, and that the
+ * diff is properly nested. When both documents are properly nested: the after document exactly,
+ * and the before document's keys without whitespace. These are the documented losses: comments
+ * (removed by the tokenizer), the before document's spelling of unchanged tokens, and
+ * whitespace only the before document has.
+ *
+ * A document that is not properly nested has tags without a partner; no balanced change can
+ * hold them, and they are emitted unmarked, as before Phase 7. For such inputs, both sides are
+ * compared without those tags (every paired tag, text and atomic token is still compared).
+ *
+ * @return {string} The diff, for further checks.
+ */
+function expectBothSidesRebuilt(before, after, atomicTags){
+    var output = diff(before, after, null, null, atomicTags);
+    var rebuiltBefore = reconstruct(output, 'before', atomicTags);
+    var rebuiltAfter = reconstruct(output, 'after', atomicTags);
+    if (nestingErrors(before).length === 0 && nestingErrors(after).length === 0){
+        expect(nestingErrors(output)).to.eql([]);
+        expect(rebuiltAfter).to.equal(readable(after, atomicTags));
+        expect(joinedKeys(rebuiltBefore, atomicTags)).to.equal(joinedKeys(before, atomicTags));
+    } else {
+        expect(keysWithoutUnpairedTags(rebuiltAfter, atomicTags))
+            .to.equal(keysWithoutUnpairedTags(after, atomicTags));
+        expect(keysWithoutUnpairedTags(rebuiltBefore, atomicTags))
+            .to.equal(keysWithoutUnpairedTags(before, atomicTags));
+    }
+    return output;
+}
+
+/**
+ * A seeded random document of the given number of words from a small vocabulary, so that
+ * many keys are popular, and a copy with seeded random edits.
+ */
+function randomDocumentPair(seed, wordCount){
+    var state = seed;
+    function random(limit){
+        state = (state * 1103515245 + 12345) % 2147483648;
+        return state % limit;
+    }
+    var vocabulary = ['the', 'a', 'dog', 'cat', 'bites', 'man', '.', ',', 'and', 'of',
+        '<b>x</b>', '<br>', '<a href="/x">link</a>', 'über', '1,000'];
+    var words = [];
+    for (var i = 0; i < wordCount; i++){
+        words.push(vocabulary[random(vocabulary.length)] + (random(5) ? '' : ' word' + i));
+    }
+    var edited = words.slice();
+    for (var edit = 0; edit < wordCount / 20; edit++){
+        var position = random(edited.length);
+        var kind = random(3);
+        if (kind === 0){
+            edited.splice(position, 1);
+        } else if (kind === 1){
+            edited.splice(position, 0, vocabulary[random(vocabulary.length)]);
+        } else {
+            edited[position] = vocabulary[random(vocabulary.length)];
+        }
+    }
+    function html(list){
+        var parts = [];
+        for (var i = 0; i < list.length; i += 12){
+            parts.push('<p>' + list.slice(i, i + 12).join(' ') + '</p>');
+        }
+        return parts.join('\n');
+    }
+    return {before: html(words), after: html(edited)};
+}
+
+module.exports = {
+    nestingErrors: nestingErrors,
+    readable: readable,
+    reconstruct: reconstruct,
+    joinedKeys: joinedKeys,
+    keysWithoutUnpairedTags: keysWithoutUnpairedTags,
+    expectBothSidesRebuilt: expectBothSidesRebuilt,
+    randomDocumentPair: randomDocumentPair
+};

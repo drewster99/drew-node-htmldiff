@@ -336,6 +336,52 @@
     }
 
     /**
+     * Pairs every element start tag with its end tag. This is the one definition of tag pairing,
+     * used both to keep changes balanced (balanceOperations) and to mark whole changed elements
+     * (TokenWrapper), so that the two can never disagree about which tags belong together.
+     *
+     * An end tag closes the innermost open element of its name, as an HTML parser does; the
+     * elements opened inside that one and left open are unpaired (their end was implied). An end
+     * tag with no open element of its name is unpaired. Void tags, atomic elements, text and
+     * other markup take no part. Each tag is pushed and popped at most once, so the time is
+     * linear in the number of tokens.
+     *
+     * @param {Array.<string>} strings The token strings.
+     *
+     * @return {Array.<number>} For each token, the index of its partner tag, or -1 if it has none.
+     */
+    function tagPartners(strings){
+        var partners = [];
+        var openElements = [];
+        var openCountByName = new Map();
+        for (var index = 0; index < strings.length; index++){
+            partners.push(-1);
+            var tag = pairingTag(strings[index]);
+            if (!tag){
+                continue;
+            }
+            if (!tag.isEndTag){
+                openElements.push({name: tag.name, position: index});
+                openCountByName.set(tag.name, (openCountByName.get(tag.name) || 0) + 1);
+                continue;
+            }
+            if (!openCountByName.get(tag.name)){
+                continue;
+            }
+            for (;;){
+                var element = openElements.pop();
+                openCountByName.set(element.name, openCountByName.get(element.name) - 1);
+                if (element.name === tag.name){
+                    partners[element.position] = index;
+                    partners[index] = element.position;
+                    break;
+                }
+            }
+        }
+        return partners;
+    }
+
+    /**
      * Checks if a token can be wrapped inside a tag.
      *
      * @param {string} token The token to check.
@@ -1399,6 +1445,11 @@
      * after list of tokens. An operation describes whether a particular list of consecutive
      * tokens are equal, replaced, inserted, or deleted.
      *
+     * Every change (replace, insert or delete) is a balanced fragment on each side: it holds
+     * both tags of every element it touches, unless a tag has no partner in its own document
+     * (see slideToBalancedPositions and balanceOperations). So a rendering never interleaves
+     * old and new tags, and a change of tags alone is marked.
+     *
      * @param {Array.<string>} beforeTokens The before list of tokens.
      * @param {Array.<string>} afterTokens The after list of tokens.
      *
@@ -1486,7 +1537,381 @@
                 lastOp = op;
             }
         }
-        return postProcessed;
+        return balanceOperations(beforeTokens, afterTokens, postProcessed);
+    }
+
+    /**
+     * Moves each insertion or deletion that is not a balanced fragment to the nearest position
+     * where it is one, if the tokens around it allow (the "slider" normalization of line diffs).
+     *
+     * An inserted run between two unchanged runs can be shifted by one token whenever the token
+     * it gives up equals the token it takes in: `<p>a</p> <p>` + [`b</p> <p>`] + `c</p>` is the
+     * same change as `<p>a</p> ` + [`<p>b</p> `] + `<p>c</p>`. The matcher has no reason to
+     * prefer either; only the second is balanced. Shifting first keeps such a change as small
+     * as it really is, where widening (balanceOperations) would also take in an unchanged
+     * neighbour. A replacement cannot be shifted: its two sides would have to move together.
+     *
+     * A run moves only between two unchanged runs and leaves at least one token in each; a run
+     * that cannot reach a balanced position that way is left to widening. Each shift is checked
+     * in constant time by keeping count of the tokens in the run whose partner is outside it,
+     * and a run only moves within the unchanged runs next to it, so the time is linear in the
+     * number of tokens.
+     *
+     * @param {Array.<Object>} operations The operations, see calculateOperations.
+     * @param {Array.<Object>} beforeTokens The before list of tokens.
+     * @param {Array.<Object>} afterTokens The after list of tokens.
+     * @param {Array.<number>} beforePartners The tag partners of the before tokens.
+     * @param {Array.<number>} afterPartners The tag partners of the after tokens.
+     *
+     * @return {Array.<Object>} New operations, with the movable runs moved.
+     */
+    function slideToBalancedPositions(operations, beforeTokens, afterTokens, beforePartners,
+            afterPartners){
+        // Copies, as the unchanged runs next to a moved run change.
+        var pending = operations.map(function(op){
+            return {
+                action: op.action,
+                startInBefore: op.startInBefore,
+                endInBefore: op.endInBefore,
+                startInAfter: op.startInAfter,
+                endInAfter: op.endInAfter
+            };
+        });
+        function length(op){
+            return op.endInBefore - op.startInBefore + 1;
+        }
+        // The count of tokens with a partner outside the run, after the run [oldStart, oldEnd)
+        // gives up the token `removed` and takes in the token `added`.
+        function countAfterShift(partners, count, oldStart, oldEnd, newStart, newEnd, removed,
+                added){
+            var partner = partners[removed];
+            if (partner !== -1){
+                // A partner inside the run is now left without it; otherwise the removed token
+                // itself was counted.
+                count += partner >= oldStart && partner < oldEnd ? 1 : -1;
+            }
+            partner = partners[added];
+            if (partner !== -1){
+                // A partner inside the run was counted and now has it; otherwise the added token
+                // is counted.
+                count += partner >= newStart && partner < newEnd && partner !== added ? -1 : 1;
+            }
+            return count;
+        }
+        var result = [];
+        for (var index = 0; index < pending.length; index++){
+            var op = pending[index];
+            if (op.action !== 'insert' && op.action !== 'delete'){
+                result.push(op);
+                continue;
+            }
+            var isInsert = op.action === 'insert';
+            var tokens = isInsert ? afterTokens : beforeTokens;
+            var partners = isInsert ? afterPartners : beforePartners;
+            var start = isInsert ? op.startInAfter : op.startInBefore;
+            var end = (isInsert ? op.endInAfter : op.endInBefore) + 1;
+
+            // Tokens of the run [start, end) whose partner is outside it.
+            var outside = 0;
+            for (var position = start; position < end; position++){
+                if (partners[position] !== -1 &&
+                        (partners[position] < start || partners[position] >= end)){
+                    outside++;
+                }
+            }
+            if (outside === 0){
+                result.push(op);
+                continue;
+            }
+
+            // The run moves only between two unchanged runs, and leaves at least one token in
+            // each, so that every operation keeps its kind and no change comes to touch another.
+            var previous = result.length ? result[result.length - 1] : null;
+            var next = index + 1 < pending.length ? pending[index + 1] : null;
+            if (!previous || previous.action !== 'equal' || !next || next.action !== 'equal'){
+                result.push(op);
+                continue;
+            }
+
+            var shiftLater = 0;
+            var count = outside;
+            for (var later = 1; later < length(next) &&
+                    tokens[start + later - 1].key === tokens[end + later - 1].key; later++){
+                count = countAfterShift(partners, count, start + later - 1, end + later - 1,
+                    start + later, end + later, start + later - 1, end + later - 1);
+                if (count === 0){
+                    shiftLater = later;
+                    break;
+                }
+            }
+            var shiftEarlier = 0;
+            count = outside;
+            for (var earlier = 1; earlier < length(previous) &&
+                    tokens[start - earlier].key === tokens[end - earlier].key; earlier++){
+                count = countAfterShift(partners, count, start - earlier + 1, end - earlier + 1,
+                    start - earlier, end - earlier, end - earlier, start - earlier);
+                if (count === 0){
+                    shiftEarlier = earlier;
+                    break;
+                }
+            }
+
+            // The nearest balanced position; the earlier one when both are as near.
+            var shift = shiftEarlier && (!shiftLater || shiftEarlier <= shiftLater) ?
+                -shiftEarlier : shiftLater;
+            if (shift === 0){
+                result.push(op);
+                continue;
+            }
+            // The run, and the boundaries of the unchanged runs on either side, move by the shift.
+            op.startInBefore += shift;
+            op.startInAfter += shift;
+            if (isInsert){
+                op.endInAfter += shift;
+            } else {
+                op.endInBefore += shift;
+            }
+            previous.endInBefore += shift;
+            previous.endInAfter += shift;
+            next.startInBefore += shift;
+            next.startInAfter += shift;
+            result.push(op);
+        }
+        return result;
+    }
+
+    /**
+     * Widens changes until each one's old side and new side are balanced fragments.
+     *
+     * The matcher aligns text and tags independently, so a change can hold a start tag whose end
+     * tag is in another operation: `<p>x</p>` → `<div>x</div>` gives a replacement of `<p>` by
+     * `<div>`, the equal `x`, and a replacement of `</p>` by `</div>`, which render interleaved
+     * (`<p><div>x</p></div>`); `<p><b>x</b></p>` → `<p>x</p>` deletes `<b>` and `</b>` around an
+     * equal `x`, and the renderer cannot mark lone tags, so nothing was marked. A change whose
+     * sides are balanced renders as whole deleted elements followed by whole inserted ones, and
+     * the output is properly nested whenever the after document is.
+     *
+     * Extent: the smallest range that contains the change and the partner of every tag inside it,
+     * on both sides, found by widening until nothing more is needed:
+     * - Into an unchanged run, only as far as the needed tag; the rest stays unchanged. Before
+     *   and after tokens of an unchanged run correspond one to one, so a boundary there is the
+     *   same on both sides.
+     * - Rightwards into a later change, only as far as the needed tag on that side and none of
+     *   the other side; the remainder is a change of its own, widened in turn. So renamed
+     *   sibling elements (`<p>a</p><p>b</p>` → `<div>a</div><div>b</div>`) stay separate changes,
+     *   although the matcher put `</p><p>` → `</div><div>` in one replacement.
+     * - Leftwards into an earlier change, which is already balanced: it is taken in whole. Changes
+     *   that only touch stay separate.
+     * - Never outside the document. A tag without a partner in its own document (input that is
+     *   not properly nested) cannot be balanced by widening and needs nothing; it is emitted as
+     *   before.
+     *
+     * Time is linear in the number of tokens: partners are found once per side, every token is
+     * scanned at most once (when it joins a change), and an earlier change that is taken in is
+     * not scanned again, because it is balanced.
+     *
+     * @param {Array.<Object>} beforeTokens The before list of tokens.
+     * @param {Array.<Object>} afterTokens The after list of tokens.
+     * @param {Array.<Object>} operations The operations, see calculateOperations; they must cover
+     *      both token lists in order.
+     *
+     * @return {Array.<Object>} The operations, with every change balanced on both sides.
+     */
+    function balanceOperations(beforeTokens, afterTokens, operations){
+        function strings(tokens){
+            return tokens.map(function(token){
+                return token.string;
+            });
+        }
+        var beforePartners = tagPartners(strings(beforeTokens));
+        var afterPartners = tagPartners(strings(afterTokens));
+        operations = slideToBalancedPositions(operations, beforeTokens, afterTokens,
+            beforePartners, afterPartners);
+
+        // Half-open ranges of the operations, and the operation of every token.
+        var ranges = [];
+        var operationOfBefore = [];
+        var operationOfAfter = [];
+        operations.forEach(function(op, index){
+            var range = {
+                isEqual: op.action === 'equal',
+                beforeStart: op.startInBefore,
+                beforeEnd: op.action === 'insert' ? op.startInBefore : op.endInBefore + 1,
+                afterStart: op.startInAfter,
+                afterEnd: op.action === 'delete' ? op.startInAfter : op.endInAfter + 1
+            };
+            if (range.beforeStart !== operationOfBefore.length ||
+                    range.afterStart !== operationOfAfter.length ||
+                    range.beforeEnd < range.beforeStart || range.afterEnd < range.afterStart ||
+                    (range.isEqual && range.beforeEnd - range.beforeStart !==
+                        range.afterEnd - range.afterStart)){
+                throw new Error('Operations do not cover the tokens in order at operation ' +
+                    index + ': ' + JSON.stringify(op));
+            }
+            for (var b = range.beforeStart; b < range.beforeEnd; b++){
+                operationOfBefore.push(index);
+            }
+            for (var a = range.afterStart; a < range.afterEnd; a++){
+                operationOfAfter.push(index);
+            }
+            ranges.push(range);
+        });
+        if (operationOfBefore.length !== beforeTokens.length ||
+                operationOfAfter.length !== afterTokens.length){
+            throw new Error('Operations do not cover all tokens');
+        }
+
+        // A cut is a boundary between items: a position in each list.
+        function earlier(first, second){
+            return {before: Math.min(first.before, second.before),
+                after: Math.min(first.after, second.after)};
+        }
+        function later(first, second){
+            return {before: Math.max(first.before, second.before),
+                after: Math.max(first.after, second.after)};
+        }
+        // The latest cut before a token: inside an unchanged run at the same offset on both
+        // sides; in a change, with none of that change's other side (an earlier change is taken
+        // in whole anyway, see below).
+        function cutBeforeBeforeToken(position){
+            var range = ranges[operationOfBefore[position]];
+            return {before: position, after: range.isEqual ?
+                range.afterStart + position - range.beforeStart : range.afterEnd};
+        }
+        function cutBeforeAfterToken(position){
+            var range = ranges[operationOfAfter[position]];
+            return {before: range.isEqual ?
+                range.beforeStart + position - range.afterStart : range.beforeEnd, after: position};
+        }
+        // The earliest cut after a token, likewise.
+        function cutAfterBeforeToken(position){
+            var range = ranges[operationOfBefore[position]];
+            return {before: position + 1, after: range.isEqual ?
+                range.afterStart + position + 1 - range.beforeStart : range.afterStart};
+        }
+        function cutAfterAfterToken(position){
+            var range = ranges[operationOfAfter[position]];
+            return {before: range.isEqual ?
+                range.beforeStart + position + 1 - range.afterStart : range.beforeStart,
+                after: position + 1};
+        }
+
+        // Items: {isChange, beforeStart, beforeEnd, afterStart, afterEnd}, contiguous, in order.
+        // Every change item in it is balanced.
+        var items = [];
+        // The partner positions the change being widened needs.
+        var needed;
+        function scan(beforeStart, beforeEnd, afterStart, afterEnd){
+            var position, partner;
+            for (position = beforeStart; position < beforeEnd; position++){
+                partner = beforePartners[position];
+                if (partner !== -1){
+                    needed.minBefore = Math.min(needed.minBefore, partner);
+                    needed.maxBefore = Math.max(needed.maxBefore, partner);
+                }
+            }
+            for (position = afterStart; position < afterEnd; position++){
+                partner = afterPartners[position];
+                if (partner !== -1){
+                    needed.minAfter = Math.min(needed.minAfter, partner);
+                    needed.maxAfter = Math.max(needed.maxAfter, partner);
+                }
+            }
+        }
+
+        // Moves the start of the change back to the given cut, taking in the items it reaches.
+        function widenBackwards(change, start){
+            while (items.length){
+                var last = items[items.length - 1];
+                if (last.beforeEnd <= start.before && last.afterEnd <= start.after){
+                    break;
+                }
+                items.pop();
+                if (last.isChange){
+                    // Balanced already: nothing inside it needs anything outside it.
+                    start = earlier(start, {before: last.beforeStart, after: last.afterStart});
+                    continue;
+                }
+                if (last.beforeStart < start.before){
+                    if (start.after - last.afterStart !== start.before - last.beforeStart){
+                        throw new Error('Unaligned cut in an unchanged run at ' +
+                            JSON.stringify(start));
+                    }
+                    items.push({isChange: false, beforeStart: last.beforeStart,
+                        beforeEnd: start.before, afterStart: last.afterStart,
+                        afterEnd: start.after});
+                    scan(start.before, last.beforeEnd, start.after, last.afterEnd);
+                    break;
+                }
+                scan(last.beforeStart, last.beforeEnd, last.afterStart, last.afterEnd);
+            }
+            change.beforeStart = start.before;
+            change.afterStart = start.after;
+        }
+
+        function widen(change){
+            for (;;){
+                var start = {before: change.beforeStart, after: change.afterStart};
+                if (needed.minBefore < start.before){
+                    start = earlier(start, cutBeforeBeforeToken(needed.minBefore));
+                }
+                if (needed.minAfter < start.after){
+                    start = earlier(start, cutBeforeAfterToken(needed.minAfter));
+                }
+                if (start.before < change.beforeStart || start.after < change.afterStart){
+                    widenBackwards(change, start);
+                    continue;
+                }
+                var end = {before: change.beforeEnd, after: change.afterEnd};
+                if (needed.maxBefore >= end.before){
+                    end = later(end, cutAfterBeforeToken(needed.maxBefore));
+                }
+                if (needed.maxAfter >= end.after){
+                    end = later(end, cutAfterAfterToken(needed.maxAfter));
+                }
+                if (end.before > change.beforeEnd || end.after > change.afterEnd){
+                    // Only operations not yet visited lie ahead.
+                    scan(change.beforeEnd, end.before, change.afterEnd, end.after);
+                    change.beforeEnd = end.before;
+                    change.afterEnd = end.after;
+                    continue;
+                }
+                return;
+            }
+        }
+
+        var cut = {before: 0, after: 0};
+        var index = 0;
+        while (index < ranges.length){
+            var range = ranges[index];
+            var item = {isChange: !range.isEqual, beforeStart: cut.before,
+                beforeEnd: range.beforeEnd, afterStart: cut.after, afterEnd: range.afterEnd};
+            if (item.isChange){
+                needed = {minBefore: Infinity, maxBefore: -1, minAfter: Infinity, maxAfter: -1};
+                scan(item.beforeStart, item.beforeEnd, item.afterStart, item.afterEnd);
+                widen(item);
+            }
+            items.push(item);
+            cut = {before: item.beforeEnd, after: item.afterEnd};
+            while (index < ranges.length && cut.before >= ranges[index].beforeEnd &&
+                    cut.after >= ranges[index].afterEnd){
+                index++;
+            }
+        }
+
+        return items.map(function(item){
+            var hasBefore = item.beforeEnd > item.beforeStart;
+            var hasAfter = item.afterEnd > item.afterStart;
+            var action = !item.isChange ? 'equal' :
+                hasBefore && hasAfter ? 'replace' : hasBefore ? 'delete' : 'insert';
+            return {
+                action: action,
+                startInBefore: item.beforeStart,
+                endInBefore: action === 'insert' ? null : item.beforeEnd - 1,
+                startInAfter: item.afterStart,
+                endInAfter: action === 'delete' ? null : item.afterEnd - 1
+            };
+        });
     }
 
     /**
@@ -1502,32 +1927,20 @@
      *
      * TokenWrapper has a method 'combine' which allows walking over the segments to wrap them in
      * tags.
+     *
+     * Tags are paired by tagPartners, the same pairing that balanceOperations uses, so that an
+     * element balanceOperations kept whole in a change is always marked as a whole here, even
+     * when it contains a stray end tag of another name.
      */
     function TokenWrapper(tokens, atomicTagNames){
         this.tokens = tokens;
-        this.notes = tokens.reduce(function(data, token, index){
-            data.notes.push({
+        var partners = tagPartners(tokens);
+        this.notes = tokens.map(function(token, index){
+            return {
                 isWrappable: isWrappable(token, atomicTagNames),
-                insertedTag: false
-            });
-
-            var tag = pairingTag(token);
-            var lastEntry = data.tagStack[data.tagStack.length - 1];
-            if (tag){
-                if (lastEntry && tag.isEndTag && !lastEntry.isEndTag &&
-                        lastEntry.name === tag.name){
-                    data.notes[lastEntry.position].insertedTag = true;
-                    data.tagStack.pop();
-                } else {
-                    data.tagStack.push({
-                        name: tag.name,
-                        isEndTag: tag.isEndTag,
-                        position: index
-                    });
-                }
-            }
-            return data;
-        }, {notes: [], tagStack: []}).notes;
+                insertedTag: partners[index] > index
+            };
+        });
     }
 
     /**
