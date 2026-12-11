@@ -93,12 +93,30 @@ and no output: the matcher never starts a match at a whitespace key, so with the
 tokens a single-whitespace `equal` cannot occur; only caller-made tokens reach the merge.
 DPLA v1 → v2: `del 22 wifi dels 11`, output byte-identical to before Phase 5, 2,239 ms.
 
-### Not fixed here (documented limitation)
+Decisions (Andrew, 2026-12-11):
+- 5.1: change the existing test `render_operations.spec.js` "empty tokens should not be
+  wrapped" to expect `text ` (the test pinned the bug: the output lost text that is in the new
+  document). Then apply the saved fix.
+- 4.3: keep matches in a list sorted once (identical output), and adopt Python difflib's
+  "autojunk" rule: a token that is very common in the after side (difflib: more than 1% of the
+  tokens, with at least 200 tokens) does not START a match, though it can extend one. Measure
+  the output differences on the baseline fixture and real data; review them.
 
-A tag replaced around unchanged text (`<p>x</p>` → `<div>x</div>` gives `<p><div>x</p></div>`) and
-a formatting-only change (removing `<b>` around unchanged text shows no marker) come from the
-algorithm matching text and tags independently (C3, K12). Fixing that needs structural matching
-of element pairs: a rewrite. It is documented in the README as a known limitation.
+## Phase 7 — Structural changes (balanced change regions)
+
+Decision (Andrew, 2026-12-11): this fork is the diff we own; structural defects are fixed here,
+not documented as limitations.
+
+| # | Finding | Fix |
+|---|---|---|
+| 7.1 | A tag replaced around unchanged text (`<p>x</p>` → `<div>x</div>`) gives invalid HTML, `<p><div>x</p></div>`: old and new tags are emitted interleaved (C3, K12) | After operations are computed, widen every non-equal operation whose old or new tokens are not a balanced fragment (an end tag without its start, or a start without its end, within the operation) outward through neighbouring operations until both sides are balanced; render it as `<del>`(old fragment)`<ins>`(new fragment). Old tags are emitted only inside `<del>`, as whole elements |
+| 7.2 | A formatting-only change (removing `<b>` around unchanged text) shows no marker (C3) | Same widening: `<p><b>x</b></p>` → `<p>x</p>` renders `<p><del><b>x</b></del><ins>x</ins></p>` |
+
+Edge cases to test: nested changes; a widened region that meets another change (merge them);
+void elements and atomic tokens inside a region (already balanced); whitespace at region edges;
+a wrapper rename spanning the whole document (one large del/ins, correct); attribute-only change
+on a start tag (`<p class=a>` → `<p class=b>`: tag keys ignore most attributes; record what
+shows); the DPLA real-data output must still mark every Wi-Fi removal.
 
 ## Phase 6 — CLI, typings, packaging, metadata
 
