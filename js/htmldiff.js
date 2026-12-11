@@ -1042,108 +1042,35 @@
     }
 
     /**
-     * Compares two match objects to determine if the second match object comes before or after the
-     * first match object. Returns -1 if the m2 should come before m1. Returns 1 if m1 should come
-     * before m2. If the two matches criss-cross each other, a null is returned.
+     * Puts the matches found by findMatchingBlocks in document order. Each match is found in its
+     * own segment, and the segments left and right of a match are disjoint from it in both
+     * documents, so matches never cross and sorting by position in the before document orders
+     * them in both documents. Sorting once replaces inserting each match into an unbalanced
+     * search tree, which walked a chain as long as the matches found so far (quadratic time).
      *
-     * @param {Match} m1 The first match object to compare.
-     * @param {Match} m2 The second match object to compare.
+     * @param {Array.<Match>} matches The matches, in the order they were found.
      *
-     * @return {number} Returns -1 if the m2 should come before m1. Returns 1 if m1 should come
-     *    before m2. If the two matches criss-cross each other, 0 is returned.
+     * @return {Array.<Match>} The same matches, ordered by position.
+     * @throws {Error} If two matches overlap or cross, which only a defect in the matching can
+     *    cause.
      */
-    function compareMatches(m1, m2){
-        if (m2.endInBefore < m1.startInBefore && m2.endInAfter < m1.startInAfter){
-            return -1;
-        } else if (m2.startInBefore > m1.endInBefore && m2.startInAfter > m1.endInAfter){
-            return 1;
-        } else {
-            return 0;
-        }
-    }
-
-    /**
-     * A constructor for a binary search tree used to keep match objects in the proper order as
-     * they're found.
-     *
-     * @constructor
-     */
-    function MatchBinarySearchTree(){
-        this._root = null;
-    }
-
-    MatchBinarySearchTree.prototype = {
-        /**
-         * Adds matches to the binary search tree.
-         *
-         * @param {Match} value The match to add to the binary search tree.
-         */
-        add: function (value){
-            // Create the node to hold the match value.
-            var node = {
-                value: value,
-                left: null,
-                right: null
-            };
-
-            var current = this._root;
-            if(current){
-                while (true){
-                    // Determine if the match value should go to the left or right of the current
-                    // node.
-                    var position = compareMatches(current.value, value);
-                    if (position === -1){
-                        // The position of the match is to the left of this node.
-                        if (current.left){
-                            current = current.left;
-                        } else {
-                            current.left = node;
-                            break;
-                        }
-                    } else if (position === 1){
-                        // The position of the match is to the right of this node.
-                        if (current.right){
-                            current = current.right;
-                        } else {
-                            current.right = node;
-                            break;
-                        }
-                    } else {
-                        // If 0 was returned from compareMatches, that means the node cannot
-                        // be inserted because it overlaps an existing node.
-                        break;
-                    }
-                }
-            } else {
-                // If no nodes exist in the tree, make this the root node.
-                this._root = node;
+    function sortedMatches(matches){
+        var sorted = matches.slice().sort(function(m1, m2){
+            return m1.startInBefore - m2.startInBefore;
+        });
+        for (var index = 1; index < sorted.length; index++){
+            var previous = sorted[index - 1];
+            var current = sorted[index];
+            if (current.startInBefore <= previous.endInBefore ||
+                    current.startInAfter <= previous.endInAfter){
+                throw new Error('Matches overlap or cross: [' + previous.startInBefore + ', ' +
+                    previous.startInAfter + ', ' + previous.length + '] and [' +
+                    current.startInBefore + ', ' + current.startInAfter + ', ' +
+                    current.length + ']');
             }
-        },
-
-        /**
-         * Converts the binary search tree into an array using an in-order traversal.
-         *
-         * @return {Array.<Match>} An array containing the matches in the binary search tree.
-         */
-        toArray: function(){
-            // Iterative, with an explicit stack: the tree is as deep as the number of matches
-            // when changes are many and small, and a recursive traversal overflows the call stack.
-            var values = [];
-            var pending = [];
-            var node = this._root;
-            while (node || pending.length){
-                while (node){
-                    pending.push(node);
-                    node = node.left;
-                }
-                node = pending.pop();
-                values.push(node.value);
-                node = node.right;
-            }
-            return values;
         }
-    };
-
+        return sorted;
+    }
 
     /**
      * Finds the first position in an ascending list of indexes that is at least the given index.
@@ -1370,8 +1297,7 @@
      * @return {Array.<Match>} The list of matching blocks in this range.
      */
     function findMatchingBlocks(segment){
-        // Create a binary search tree to hold the matches we find in order.
-        var matches = new MatchBinarySearchTree();
+        var matches = [];
         var match;
         var segments = [segment];
 
@@ -1400,11 +1326,11 @@
                             rightAfterStart, segment.afterEnd));
                 }
 
-                matches.add(match);
+                matches.push(match);
             }
         }
 
-        return matches.toArray();
+        return sortedMatches(matches);
     }
 
     /**
