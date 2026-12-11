@@ -300,3 +300,47 @@ Result: 6.1–6.7 are done.
   comment; 80 K `<`) finish, with times recorded here.
 - Real data: DPLA v1 → v2 still marks all 10 "Wi-Fi" removals; time recorded.
 - A second independent review (Codex + fresh Claude) of the finished fork finds no new High.
+
+## Phase 8 — Second review (Codex = C2, Claude = K2), 2026-12-11
+
+Both reviews of `3ce6b89` found no improper nesting from properly nested inputs over ~19,600
+randomized diffs; the findings below come from targeted inputs. All are fixed here (the fork is
+ours; no limitation is left documented-but-unfixed unless stated as a decision).
+
+### 8A — Tokenizer
+| # | Finding | Fix |
+|---|---|---|
+| 8A.1 | Unclosed attribute quote: markers land inside the attribute; inert input becomes live script (K2-1, High) | As in the HTML tokenizer: an unclosed quoted value runs to the end of input; the whole rest is one tag token, never split or wrapped |
+| 8A.2 | `=` at the start of an attribute name (`<p ="x>…`) read as a value: text changes hidden (K2-2); `<div data-url=/a/>` treated as self-closing, crossing tags (C2-1) | One attribute state machine (HTML tokenizer states: before name, name, after name, before value, quoted/unquoted value, self-closing start tag) shared by `endOfTag`, `parseStartTag`, void/self-closing detection and atomic scanning |
+| 8A.3 | Comment removal concatenates text: `&<!--x-->copy;` becomes `&copy;` (renders ©) (C2-2) | Text joined across a removed comment keeps the comment in its token `string` (output reproduces the input bytes); only the `key` is joined |
+| 8A.4 | Raw-text elements outside the atomic list (`title`, `xmp`, `noscript`, `noembed`, `noframes`, `plaintext`, and `script`/`style` when a caller list omits them) get markers inside; an atomic scan does not skip raw-text children (`<a><script>"</a>"</script></a>`) (C2-3, K2-6) | Raw-text and escapable-raw-text elements are always single tokens regardless of the atomic list; atomic end scanning jumps over raw-text children; `plaintext` runs to end of input |
+| 8A.5 | Unterminated `<!--` / `<![CDATA[` emitted raw: the browser comments out the rest, hiding later changes (K2-5) | Follow HTML: an unterminated comment runs to end of input (and is removed like any comment); `<![CDATA[` outside foreign content is a bogus comment ending at the first `>`; inside svg/math CDATA follows its own rule |
+| 8A.6 | Tag-name case folding uses Unicode lowercasing (`<x-Å>` = `<x-å>`) (C2-10) | ASCII-only case folding everywhere (names, keys, pairing) |
+| 8A.7 | Character references: only a few named references decoded; `&copy;` ≠ `©`; numeric 0x80–0x9F not remapped (C2-11) | Use the `entities` package (`decodeHTML`, `decodeHTMLAttribute`) — the library's first runtime dependency, chosen over embedding the 2,231-entry table |
+
+### 8B — Keys and rendering structure
+| # | Finding | Fix |
+|---|---|---|
+| 8B.1 | `<head>` change renders two heads; browser moves them into body; deleted `<style>`/`<link>`/`<script>` in a `<del>` still act on the page (C2-4, K2-7) | A changed `head` emits only the after head with `data-diff-node="changed"` on its start tag. Deleted active elements (`style`, `link`, `script`, `meta`, `base`) are emitted inside `<template data-diff-node="del">` (inert, not rendered) |
+| 8B.2 | `<colgroup><ins><col></ins>` is reparsed into two colgroups (C2-4) | Void elements whose parents restrict content (`col`, `source`, `track`, `param`, `area`, `base`, `link`, `meta`) are marked by a `data-diff-node` attribute, never wrapped |
+| 8B.3 | Link key trims and collapses inside inner tags: `pre<a> fix</a>` → `pre<a>fix</a>` unmarked; inner `alt="one  two"` changes hidden (C2-5) | Collapse whitespace runs in text to one space without trimming; inner tags are kept verbatim |
+| 8B.4 | `iframe srcdoc` and `object` fallback content not in keys (C2-6) | Include `srcdoc` (presence + value) and the element's content |
+| 8B.5 | Optional end tags (`<ul><li>A</ul>`) not paired: deletion leaves an empty `li` (C2-7) | Tag pairing applies HTML's implied end tags (li, dt, dd, p, option, optgroup, tr, td, th, thead, tbody, tfoot, colgroup, rt, rp): implicit closes are zero-width partners |
+| 8B.6 | Input already carrying `data-diff-node` / the operation-index attribute: ambiguous output (C2-8) | These attribute names are reserved: an input start tag carrying one throws `TypeError` (documented) |
+| 8B.7 | Whitespace-sensitive atomic content (`textarea`, `script`, `style`, `pre` inside atomic) compared with whitespace collapsed (C2-9, K2-10) | Whitespace-sensitive elements compare their raw content |
+| 8B.8 | Deleted elements keep their `id`: duplicate ids (K2-13) | In elements emitted as deleted (`data-diff-node="del"`), `id` becomes `data-diff-deleted-id` |
+
+### 8C — Matching
+| # | Finding | Fix |
+|---|---|---|
+| 8C.1 | Autojunk regression: ranges made only of popular tokens shown wholly replaced (a Yes/No table: 16 → 1,455 cells marked; 120 repeated words) (C2-12, K2-3) | Peel equal prefix/suffix of every range before matching; a range of 200+ tokens with no match under the popular rule is retried with popular tokens allowed to start |
+| 8C.2 | Matching time grows 4–8× per doubling (138 KB: 10.7 s; 275 KB: 43 s with every 10th paragraph replaced) (K2-4, C2) | Anchor large ranges first with tokens unique in both sides (patience-diff anchors, longest increasing subsequence), then run the existing matcher between anchors. Measure the growth; target near-linear on typical documents |
+
+### 8D — API, CLI, packaging, docs
+| # | Finding | Fix |
+|---|---|---|
+| 8D.1 | Non-string `before`/`after` accepted or crash internally (K2-8) | `TypeError` unless both are strings |
+| 8D.2 | `atomicTags`: valid custom element names (`my_widget`, `x.y`) rejected; `''` throws although 0.9.4 treated it as the default (K2-11) | Accept HTML custom-element name characters; `''` means the default list (as 0.9.4) |
+| 8D.3 | UMD wrapper ignores `define.amd` (K2-12) | Check `define.amd` |
+| 8D.4 | CLI: stdout write failure exits 0 (C2-13); check-then-write race (C2-14); argument errors on stdout; `--help` exits 1; extra trailing newline; any `TypeError` from `diff` shown as an option error (K2-9, K2-14) | Checked writes for stdout; open the output without truncation, compare identity of the opened file with the opened inputs, then truncate and write through the descriptor; diagnostics on stderr; `--help` exit 0; exact output bytes; options validated by an exported `InvalidOptionError` (a `TypeError` subclass) |
+| 8D.5 | README performance claim understated; README links a changelog not shipped; token `string` documentation (C2, K2) | Correct the claims with the 8C measurements; ship `CHANGELOG.md`; document token `string`/`key` precisely |
