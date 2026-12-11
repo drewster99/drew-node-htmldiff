@@ -40,7 +40,7 @@ DPLA v1 → v2: `del 22 wifi dels 11`, output byte-identical to before Phase 2, 
 |---|---|---|
 | 3.1 | Attribute lookups are unanchored and case-sensitive: `data-src` read as `src`, `href=` found inside another attribute's value, unquoted values ignored, `<IMG SRC>`/`<IFRAME SRC>`/`<SVG>` fall back to the tag-name key (C6, C11, K6, K11, K13) | One attribute parser (quoted, unquoted, empty, valueless; case-insensitive names; values taken from the parsed attribute, never from inside another value) used by every key |
 | 3.2 | Atomic `script`, `style`, `head` and custom atomic tags compare by tag name only: content changes dropped (C5, K7) | Any atomic token without a specific rule is keyed by its whole text with whitespace collapsed |
-| 3.3 | Link key: `<a>x</a>` vs `<a href="">x</a>` equal; entity spellings (`&amp;` vs `&#38;`, `&nbsp;`) differ; `<a title="İ">` breaks the inner-text slice because the offset comes from the lowercased string (C6, C17, K13) | Key records `href` presence and value from the parser; inner text with character references decoded and whitespace collapsed; offsets from the original string |
+| 3.3 | Link key: `<a>x</a>` vs `<a href="">x</a>` equal; entity spellings (`&amp;` vs `&#38;`, `&nbsp;`) differ; `<a title="İ">` breaks the inner-text slice because the offset comes from the lowercased string (C6, C17, K13) | Key records `href` presence and value from the parser; inner text with character references decoded and whitespace collapsed; offsets from the original string. Decision (Andrew, 2026-12-11): inner markup (tags inside the link, e.g. an `<img>` or `<b>`) stays in the key verbatim, so a change to it is a link change |
 | 3.4 | `data-uuid` removal assumes a fixed 44-character span; real content leaks out of or into the SVG/math/video key (C11, K15) | Remove exactly the parsed `data-uuid` attribute |
 | 3.5 | A non-atomic `<a href>` start tag key accepts `data-href` and requires quotes (K13) | Same parser |
 
@@ -254,6 +254,42 @@ Six changes differ, every other operation is identical:
 | 6.5 | `files` ships `test/*` and `sample/*` (K) | Ship only `js/htmldiff.js`, `js/htmldiff.d.ts`, `htmldiff-cli.js`, `README.md`, `LICENSE` |
 | 6.6 | Typings omit exported helpers; typings, doc comment and CLI help list the default atomic tags without `a` (C20, K) | Declare `htmlToTokens` and token type; correct the lists; CLI version read from `package.json` |
 | 6.7 | Package identity | Name `drew-node-htmldiff`, version `1.0.0` (breaking: link keys, word tokens, option validation), repository/homepage/bugs → `github.com/drewster99/drew-node-htmldiff`, maintainer Andrew Benson; original author and contributors kept; `LICENSE` keeps idesis's notice and adds a line for the fork's changes |
+
+Result: 6.1–6.7 are done.
+- 6.1–6.3, CLI (`htmldiff-cli.ts`): a zero-byte input is an empty document; an unreadable input,
+  an invalid option (the library's `TypeError` message), a repeated or unknown option, and a
+  failed write print `htmldiff-cli: <message>` to stderr and exit 1 without a stack trace (an
+  exception other than `TypeError` from `diff` is a defect and still shows its stack); an
+  existing output is refused when its real path or its device + inode equals an input's
+  (spellings with `..`, absolute paths, symbolic links either way, hard links). A missing output
+  path cannot be an input (both were just read). The check and the write are not atomic: a link
+  created between them is not caught. `--version` prints the version from `package.json`, which
+  the usage header reads too; `pkg.json` lists `package.json` as an asset for the binaries.
+- 6.4/6.5: scripts `build` (tsc), `make` (lint via `premake`, then `build`), `prepack`
+  (`npm run make`), `pretest` (`build`, then `typingstest`). `npm pack --dry-run` lists exactly
+  `LICENSE`, `README.md`, `htmldiff-cli.js`, `js/htmldiff.d.ts`, `js/htmldiff.js`,
+  `package.json`; with `htmldiff-cli.js` absent, `prepack` rebuilt it and it was listed.
+- 6.6: `js/htmldiff.d.ts` declares `diff.htmlToTokens(html, atomicTags?)` and `diff.Token`
+  (`{ string; key }`), documents the `TypeError`, and lists the default atomic tags with `a` and
+  `textarea` (CLI help likewise; README fixed). Other exports (`findMatchingBlocks`,
+  `calculateOperations`, `renderOperations`) are internal: used by the tests, not documented,
+  not declared. Typings test: `test/typings/usage.ts`, compiled by `npm run typingstest`
+  (`tsc --noEmit`, part of `npm test`); against the old typings it fails (no `htmlToTokens`, no
+  `diff.Token`).
+- 6.7: name `drew-node-htmldiff`, version 1.0.0, maintainer Andrew Benson (no email), repository,
+  homepage and bugs (issues URL only) on GitHub; `identifier` and `companyname` removed (used by
+  no script); `copyright` gains the fork's line; `LICENSE` keeps idesis's notice and adds
+  `Copyright (c) 2026 Andrew Benson (changes in drew-node-htmldiff)`. `engines.node` is
+  `>=10.0.0`: the tokenizer's `/[\p{L}\p{N}\p{M}_#@]/u` needs Unicode property escapes, shipped
+  without a flag in V8 6.4 / Node 10.0.0; everything else is ES2015 (`Set`, `Map`,
+  `codePointAt`, `String.fromCodePoint`, `startsWith`, sticky regular expressions) and the CLI
+  compiles to ES2015-level syntax. Determined from the source; not run on Node 10 here.
+  `package-lock.json` regenerated with `npm install --package-lock-only` for the new
+  name, version and engines.
+- Tests: `test/review_phase6_cli.spec.js` (20 cases; against the old CLI 16 failed, the 4 that
+  passed cover behaviour that is unchanged) and the typings test. No existing test changed.
+- README rewritten for release (install, changes from 0.9.4, known behaviour); `CHANGELOG.md`
+  added.
 
 ## Validation
 

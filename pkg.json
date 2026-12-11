@@ -1,6 +1,8 @@
 {
     "pkg": {
         "scripts": [],
-        "assets": []
+        "assets": [
+            "package.json"
+        ]
     }
 }

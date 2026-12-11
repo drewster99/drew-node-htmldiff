@@ -21,7 +21,8 @@
     },
     "ignorePatterns": [
         "*.js",
-        "*.d.ts"
+        "*.d.ts",
+        "test/typings/"
     ],
     "rules": {
         "@typescript-eslint/ban-ts-comment": "off",

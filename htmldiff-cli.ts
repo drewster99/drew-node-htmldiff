@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { readFileSync, writeFileSync } from "fs";
-import { parse, resolve } from "path";
+import { readFileSync, realpathSync, statSync, writeFileSync, Stats } from "fs";
+import { join, parse, resolve } from "path";
 import diffHTML from "./js/htmldiff";
 
 // Argument count.
@@ -16,16 +16,26 @@ let dataPrefix: string | null = null;
 let atomicTags: string | null = null;
 
 /**
+ * Read the version from the package.json next to this file, so that it has one source.
+ * @returns The package version.
+ */
+function packageVersion(): string {
+    const packageJSON = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf-8")) as { version: string };
+    return packageJSON.version;
+}
+
+/**
  * Output usage info and version on the console.
  */
 function printUsage(): void {
     const usage =
-`${cli} v0.9.4
+`${cli} v${packageVersion()}
 
 Usage: ${cli} beforeFile afterFile diffedFile [Options]
+       ${cli} --version
 
 beforeFile:
-  An HTML input file in its original form.
+  An HTML input file in its original form. An empty file is an empty document.
 
 afterFile:
   An HTML input file, based on beforeFile but with changes.
@@ -34,6 +44,7 @@ diffedFile:
   Name of the diffed HTML output file. All differences between beforeFile
   and afterFile will be surrounded with <ins> and <del> tags. If diffedFile
   is - (minus) the result will be written with console.log() to stdout.
+  diffedFile must not be one of the input files.
 
 Options:
 
@@ -41,39 +52,79 @@ Options:
   className will be added as a class attribute on every <ins> and <del> tag.
 
 -p dataPrefix (optional):
-  The data prefix to use for data attributes. The operation index data
-  attribute will be named "data-$\{dataPrefix-}operation-index". If not
-  used, the default attribute name "data-operation-index" will be added
-  on every <ins> and <del> tag. The value of this attribute is an auto
-  incremented counter.
+  The data prefix to use for data attributes: letters, digits and hyphens.
+  The operation index data attribute will be named
+  "data-$\{dataPrefix-}operation-index". If not used, the default attribute
+  name "data-operation-index" will be added on every <ins> and <del> tag.
+  The value of this attribute is an auto incremented counter.
 
 -t atomicTags (optional):
   Comma separated list of tag names. The list has to be in the form
   "tag1,tag2,..." e. g. "head,script,style". An atomic tag is one whose
   child nodes should not be compared - the entire tag should be treated
   as one token. This is useful for tags where it does not make sense to
-  insert <ins> and <del> tags. If not used, this default list will be used:
-  "iframe,object,math,svg,script,video,head,style".`;
+  insert <ins> and <del> tags. Each name matches a tag name exactly,
+  ignoring case. If not used, this default list will be used:
+  "iframe,object,math,svg,script,video,head,style,a,textarea".`;
     console.log(usage);
 }
 
 /**
+ * Print an error message and exit with code 1.
+ * @param message The message, without the program name.
+ */
+function fail(message: string): never {
+    console.error(`${cli}: ${message}`);
+    process.exit(1);
+}
+
+/**
+ * The message of a caught exception, without its stack.
+ * @param error The caught value.
+ * @returns The message.
+ */
+function messageOf(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+/**
  * Read content of a file and return content as a string. The encoding of the file is considered to
- * be in UTF-8 format by default.
+ * be in UTF-8 format. An empty file is an empty document.
  * @param fileName The name of the file to be read.
- * @returns The content of 'fileName' as a string. An empty string is considered to be an error
- * which will be logged.
+ * @returns The content of 'fileName' as a string. Exits with code 1 if it cannot be read.
  */
 function readFileContent(fileName: string): string {
     try {
-        const result = readFileSync(resolve(fileName), "utf-8");
-        if (result === "") {
-            console.error(`File "${fileName}" is empty.`);
-        }
-        return result;
+        return readFileSync(resolve(fileName), "utf-8");
     } catch (error) {
-        console.error(`Couldn't read file "${fileName}"\n${error}`);
-        return "";
+        return fail(`Couldn't read file "${fileName}": ${messageOf(error)}`);
+    }
+}
+
+/**
+ * Exit with code 1 if the output file is one of the input files, so that the diff cannot
+ * overwrite its own input. Compares resolved real paths (symbolic links, `..`, relative and
+ * absolute spellings) and, when the output exists, its device and inode (hard links).
+ * @param outputFileName The output file name from the command line.
+ * @param inputFileNames The input file names from the command line, which have been read.
+ */
+function rejectOutputThatIsAnInput(outputFileName: string, inputFileNames: string[]): void {
+    let outputStats: Stats;
+    try {
+        outputStats = statSync(resolve(outputFileName));
+    } catch (error) {
+        // A path that does not exist cannot be an input, which has just been read. Any other
+        // problem with the path is reported by the write.
+        return;
+    }
+    const outputRealPath = realpathSync(resolve(outputFileName));
+    for (const inputFileName of inputFileNames) {
+        const inputStats = statSync(resolve(inputFileName));
+        const isSameFile = realpathSync(resolve(inputFileName)) === outputRealPath ||
+            (inputStats.dev === outputStats.dev && inputStats.ino === outputStats.ino);
+        if (isSameFile) {
+            fail(`The output file "${outputFileName}" is an input file ("${inputFileName}")`);
+        }
     }
 }
 
@@ -88,21 +139,21 @@ function readFileContent(fileName: string): string {
 function resolveSwitch(name: string, value: string): boolean {
     switch (name) {
         case "-c":
-            if (className) { // Already assigned, double usage of switch
+            if (className !== null) { // Already assigned, double usage of switch
                 return false;
             }
             className = value;
             return true;
 
         case "-p":
-            if (dataPrefix) {
+            if (dataPrefix !== null) {
                 return false;
             }
             dataPrefix = value;
             return true;
 
         case "-t":
-            if (atomicTags) {
+            if (atomicTags !== null) {
                 return false;
             }
             atomicTags = value;
@@ -110,6 +161,11 @@ function resolveSwitch(name: string, value: string): boolean {
     }
     // Unknown switch
     return false;
+}
+
+if (argc === 3 && process.argv[2] === "--version") {
+    console.log(packageVersion());
+    process.exit(0);
 }
 
 // Invalid argc
@@ -120,38 +176,41 @@ if (validArgc.indexOf(argc) === -1) {
 }
 
 // Resolve switches
-if (argc > 6) {
-    if (!resolveSwitch(process.argv[5], process.argv[6])) {
+for (let index = 5; index < argc; index += 2) {
+    if (!resolveSwitch(process.argv[index], process.argv[index + 1])) {
         printUsage();
-        process.exit(1);
-    }
-}
-if (argc > 8) {
-    if (!resolveSwitch(process.argv[7], process.argv[8])) {
-        printUsage();
-        process.exit(1);
-    }
-}
-if (argc > 10) {
-    if (!resolveSwitch(process.argv[9], process.argv[10])) {
-        printUsage();
-        process.exit(1);
+        fail(`Unknown or repeated option ${process.argv[index]}`);
     }
 }
 
 // Execute diff
-const beforeFile: string = readFileContent(process.argv[2]);
-if (!beforeFile) {
-     process.exit(1);
+const beforeFileName: string = process.argv[2];
+const afterFileName: string = process.argv[3];
+const outputFileName: string = process.argv[4];
+const beforeFile: string = readFileContent(beforeFileName);
+const afterFile: string = readFileContent(afterFileName);
+if (outputFileName !== "-") {
+    rejectOutputThatIsAnInput(outputFileName, [beforeFileName, afterFileName]);
 }
-const afterFile: string = readFileContent(process.argv[3]);
-if (!afterFile) {
-    process.exit(1);
-}
-const diffedResult: string = diffHTML(beforeFile, afterFile, className, dataPrefix, atomicTags);
 
-if (/* output file */process.argv[4] === "-") {
+let diffedResult: string;
+try {
+    diffedResult = diffHTML(beforeFile, afterFile, className, dataPrefix, atomicTags);
+} catch (error) {
+    // The library throws TypeError for an invalid option; anything else is a defect, whose
+    // stack trace is wanted.
+    if (!(error instanceof TypeError)) {
+        throw error;
+    }
+    fail(error.message);
+}
+
+if (outputFileName === "-") {
     console.log(diffedResult);
 } else {
-    writeFileSync(resolve(process.argv[4]), diffedResult);
+    try {
+        writeFileSync(resolve(outputFileName), diffedResult);
+    } catch (error) {
+        fail(`Couldn't write file "${outputFileName}": ${messageOf(error)}`);
+    }
 }

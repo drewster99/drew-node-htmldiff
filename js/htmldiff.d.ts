@@ -3,15 +3,44 @@
  * wrapped in <ins> and <del> tags.
  * @param before The HTML content before the changes.
  * @param after The HTML content after the changes.
- * @param className (Optional) The class attribute to include in `<ins>` and `<del>` tags.
+ * @param className (Optional) The class attribute to include in `<ins>` and `<del>` tags. It is
+ * HTML-escaped. `null`, `undefined` and `''` mean no class.
  * @param dataPrefix (Optional) The data prefix to use for data attributes. The operation index data
- * attribute will be named `data-${dataPrefix-}operation-index`.
+ * attribute will be named `data-${dataPrefix-}operation-index`. Only letters, digits and hyphens
+ * are accepted. `null`, `undefined` and `''` mean no prefix.
  * @param atomicTags (Optional) Comma separated list of tag names. The list has to be in the form
- * `tag1,tag2,...` e. g. `head,script,style`. An atomic tag is one whose child nodes should not be
- * compared - the entire tag should be treated as one token. This is useful for tags where it does
- * not make sense to insert `<ins>` and `<del>` tags. If not used, the default list 
- * `iframe,object,math,svg,script,video,head,style` will be used.
+ * `tag1,tag2,...` e. g. `head,script,style`; each name is a letter followed by letters, digits or
+ * hyphens, and matches a tag name exactly, ignoring case. An atomic tag is one whose child nodes
+ * should not be compared - the entire tag should be treated as one token. This is useful for tags
+ * where it does not make sense to insert `<ins>` and `<del>` tags. If `null` or `undefined`, the
+ * default list `iframe,object,math,svg,script,video,head,style,a,textarea` is used. The list
+ * applies to this call only.
  * @return The combined HTML content with differences wrapped in `<ins>` and `<del>` tags.
+ * @throws {TypeError} If `className`, `dataPrefix` or `atomicTags` is invalid. Options are
+ * validated before any work, whatever the inputs.
  */
 declare function diff(before: string, after: string, className?: string | null, dataPrefix?: string | null, atomicTags?: string | null): string;
+
+declare namespace diff {
+    /**
+     * One token of a tokenized HTML document.
+     */
+    interface Token {
+        /** The token's text exactly as it appears in the document. */
+        string: string;
+        /** The value tokens are compared by: tokens with equal keys are the same. */
+        key: string;
+    }
+
+    /**
+     * Tokenizes a string of HTML into the tokens `diff` compares.
+     * @param html The HTML to tokenize.
+     * @param atomicTags (Optional) Comma separated list of atomic tag names, as for `diff`. If
+     * `null` or `undefined`, the default list is used. The list applies to this call only.
+     * @return The tokens, in document order. Comments are removed.
+     * @throws {TypeError} If `atomicTags` is invalid.
+     */
+    function htmlToTokens(html: string, atomicTags?: string | null): Token[];
+}
+
 export = diff;

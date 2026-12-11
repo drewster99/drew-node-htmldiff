@@ -1,23 +1,28 @@
 {
-    "name": "node-htmldiff",
-    "description": "Diff and markup HTML with <ins> and <del> tags",
-    "companyname": "idesis GmbH",
-    "copyright": "©2022, idesis GmbH; ©2012 The Network Inc. and contributors",
-    "version": "0.9.4",
-    "identifier": "de.idesis.node-htmldiff",
+    "name": "drew-node-htmldiff",
+    "description": "Diff and markup HTML with <ins> and <del> tags. A maintained fork of node-htmldiff (idesis-gmbh/htmldiff.js) that fixes silently dropped changes, unsafe options and structural output.",
+    "copyright": "©2026 Andrew Benson (changes in drew-node-htmldiff); ©2022, idesis GmbH; ©2012 The Network Inc. and contributors",
+    "version": "1.0.0",
     "keywords": [
+        "node-htmldiff",
+        "htmldiff",
         "diff",
         "html",
-        "htmldiff",
         "ins",
         "del"
     ],
-    "homepage": "https://github.com/idesis-gmbh/htmldiff.js",
+    "homepage": "https://github.com/drewster99/drew-node-htmldiff#readme",
     "author": {
         "name": "Michael Nitze",
         "email": "michael.nitze@idesis.de",
         "url": "https://www.idesis.de"
     },
+    "maintainers": [
+        {
+            "name": "Andrew Benson",
+            "url": "https://github.com/drewster99"
+        }
+    ],
     "contributors": [
         "The Network Inc. (https://www.tninetwork.com, https://github.com/tnwinc/htmldiff.js)",
         "Inkling (https://www.inkling.com, https://github.com/inkling/htmldiff.js)",
@@ -25,15 +30,17 @@
     ],
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/idesis-gmbh/htmldiff.js.git"
+        "url": "git+https://github.com/drewster99/drew-node-htmldiff.git"
     },
     "readme": "README.md",
     "bugs": {
-        "url": "https://github.com/idesis-gmbh/htmldiff.js/issues",
-        "email": "produktion@idesis.de"
+        "url": "https://github.com/drewster99/drew-node-htmldiff/issues"
     },
     "private": false,
     "license": "MIT",
+    "engines": {
+        "node": ">=10.0.0"
+    },
     "main": "js/htmldiff.js",
     "bin": {
         "htmldiff": "./htmldiff-cli.js"
@@ -41,8 +48,6 @@
     "files": [
         "js/htmldiff.js",
         "js/htmldiff.d.ts",
-        "sample/*",
-        "test/*",
         "htmldiff-cli.js"
     ],
     "types": "js/htmldiff.d.ts",
@@ -59,11 +64,15 @@
         "mocha": "*"
     },
     "scripts": {
+        "build": "tsc -p tsconfig.json && node -e \"require('fs').unlinkSync('./htmldiff-cli.d.ts')\"",
+        "pretest": "npm run build && npm run typingstest",
         "test": "mocha -R min",
+        "typingstest": "tsc --noEmit -p test/typings/tsconfig.json",
         "testsample": "node htmldiff-cli.js sample/before.html sample/after.html - -c myDiffClass -p myPrefix",
         "lint": "eslint -c eslintrc.json --parser-options=project:./tsconfig.json --ext .ts ./",
         "premake": "npm run lint",
-        "make": "tsc -p tsconfig.json && node -e \"require('fs').unlinkSync('./htmldiff-cli.d.ts')\"",
+        "make": "npm run build",
+        "prepack": "npm run make",
         "pack-macos-aarch64": "pkg -t node18-macos-arm64       -C GZip --output ./bin/macos-aarch64/htmldiff-cli htmldiff-cli.js -c ./pkg.json",
         "pack-macos-x64": "    pkg -t node18-macos-x64         -C GZip --output ./bin/macos-x64/htmldiff-cli     htmldiff-cli.js -c ./pkg.json",
         "pack-win32-x64": "    pkg -t node18-win32-x64         -C GZip --output ./bin/win32-x64/htmldiff-cli     htmldiff-cli.js -c ./pkg.json",
