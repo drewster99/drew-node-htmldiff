@@ -81,7 +81,11 @@ version because some outputs differ and invalid options now throw.
   case-insensitive names (`<IMG SRC>`); a value is never read from inside another attribute
   (`data-src` is not `src`). `svg`, `math` and `video` drop exactly their `data-uuid` attribute.
 - An `iframe` is its `src`, its `srcdoc` (the document it shows) and its content; an `object` is
-  its `data` and its fallback content.
+  its `data` (present or not) and its fallback content, in a key no written markup can produce
+  (`<object src="x">T</object>` → `<object data="x">T</object>` is a change).
+- **What an element shows or plays counts**: an `img` is its `src` and `srcset`, an `embed` its
+  `src`, an `audio` its `src`, a `video` its `src` and `poster`, a `source` its `src` and
+  `srcset`, an `input` its `value`. Other attributes of these elements do not count.
 
 ### Options
 
@@ -149,16 +153,20 @@ version because some outputs differ and invalid options now throw.
   and the numeric remapping (`&copy;` equals `©`; `&#128;` is `€`), using `entities`. Word
   boundaries come from the decoded text: a reference counts as the character it shows, so
   `abc&#65;d` is one word like `abcAd`, `AT&amp;T` splits like `AT&T` (`AT&`, `T`), and
-  `&nbsp;` is whitespace. A literal `&` that starts no reference is punctuation.
+  `&nbsp;` is whitespace. A literal `&` that starts no reference is punctuation. A reference for
+  a newline right after `<pre>` or `<listing>` (`&#10;`) is dropped like a literal newline: the
+  HTML parser sees the same newline character.
 - **Unicode words**: iteration is by code point (emoji are no longer split into invalid UTF-16
   halves), and word characters are letters, digits and combining marks of every script plus
   `_`, `#` and `@`, so `naïve` or `Ångström` is one word, not several.
-- **Whitespace**: runs of HTML whitespace (space, tab, newline, form feed, carriage return)
-  compare as one space. A non-breaking space (literal or `&nbsp;`) and other Unicode spaces do
-  not collapse in a browser, so they compare as themselves: `A B` → `A&nbsp;B` is a change.
-  Inside `pre` and `listing` whitespace compares exactly (a CR LF is the LF HTML makes of it),
-  and the one newline HTML drops right after `<pre>` or `<listing>` stays with the start tag, so
-  `<pre>a</pre>` equals `<pre>\na</pre>` and a wrapper never makes that newline visible.
+- **Whitespace**: runs of HTML whitespace (space, tab, newline, form feed, carriage return) and
+  non-breaking spaces (literal or `&nbsp;`) compare as one space, so swapping a space for a
+  non-breaking space (`Kids Category` → `Kids&nbsp;Category`) is no change; the output keeps
+  the new document's spelling. Other Unicode spaces compare as themselves. Inside `pre` and
+  `listing` whitespace compares exactly (a CR LF is the LF HTML makes of it; a non-breaking
+  space is a space there too), and the one newline HTML drops right after `<pre>` or `<listing>`
+  stays with the start tag, so `<pre>a</pre>` equals `<pre>\na</pre>` and a wrapper never makes
+  that newline visible.
 - Tokenizing is linear in the input size (see the measurements below).
 
 ### Rendering
@@ -166,7 +174,7 @@ version because some outputs differ and invalid options now throw.
 - **Whitespace-only additions are kept.** 0.9.4 dropped a whitespace-only change from the output,
   losing text of the new document (`<pre>x</pre>` → `<pre>x </pre>` gave `<pre>x</pre>`). The new
   document's whitespace is now always emitted. A change of collapsible whitespace alone gets no
-  marker; whitespace that shows (inside `pre` or `listing`, a non-breaking space) is marked:
+  marker; whitespace that shows (inside `pre` or `listing`) is marked:
 
   ```html
   <!-- <pre>A  B</pre> → <pre>A B</pre> -->
@@ -190,16 +198,32 @@ version because some outputs differ and invalid options now throw.
   ```
 
   The output is properly nested whenever both inputs are.
-- **Optional end tags.** Tags pair as HTML pairs them: an end tag the document leaves out
-  (`<li>` ended by the next `<li>` or by `</ul>`, `<p>` by a `<div>`, `td`, `tr`, `dt`, `dd`,
-  `option`, `colgroup`, …) is implied, and the tokens include it as a token with no text. So
-  `<li>A</ul>` equals `<li>A</li></ul>`, and deleting an item whose end tag is left out marks
-  the item itself deleted. In a change, an implied end tag is written out:
+- **Elements end where HTML ends them.** Tags pair as the HTML parser's tree construction pairs
+  them. An end tag the document leaves out is implied, and the tokens include it as a token
+  with no text: an optional end tag (`<li>` ended by the next `<li>` or by `</ul>`, `<p>` by a
+  `<div>`, `td`, `tr`, `dt`, `dd`, `option`, `colgroup`, …), and the end of any element left
+  open when an enclosing element ends or the input ends (`<div><span>x</div>` ends the span at
+  `</div>`). So `<li>A</ul>` equals `<li>A</li></ul>`, and deleting an item whose end tag is
+  left out marks the item itself deleted. An implied end tag is written out in a change and
+  just before one, so that deleted or inserted content never lands inside an element HTML has
+  already ended:
 
   ```html
   <!-- <ul><li>A</ul> → <ul></ul> -->
   <ul><li data-diff-node="del" data-operation-index="1"><del data-operation-index="1">A</del></li></ul>
+  <!-- <p>a</p>x<div>y</div> → <p>a<div>y</div> -->
+  <p>a</p><del data-operation-index="1">x</del><div>y</div>
   ```
+
+  An end tag the parser ignores (`</b>` with no open `b`, `</span>` across a `div`) pairs with
+  nothing; deleted, it is left out of the output (written out it could end an element there).
+  Misnested formatting elements are paired as the parser builds them: a formatting element
+  (`b`, `i`, `a`, `em`, `font`, …) that another element's end closes is reopened by the parser
+  where content follows (`<p><b>x</p><p>y` makes `y` bold too), and the adoption agency
+  algorithm moves content out of a misnested one (`<b>a<p>b</b>c</p>`). Such an element ends
+  where the parser stops reopening it, so its tags can cross other elements' tags; a change
+  that touches one of its tags holds the whole span, and the parser rebuilds the same structure
+  from the output.
 
   A `/` on an HTML element that is not void (`<div/>`) is ignored, as in HTML; in `svg` and
   `math` it ends the element.
@@ -211,14 +235,52 @@ version because some outputs differ and invalid options now throw.
   <!-- <html><head><title>A</title></head><body>x</body></html> → <html><head><title>B</title></head><body>x</body></html> -->
   <html><head data-diff-node="changed" data-operation-index="1"><title>B</title></head><body>x</body></html>
   ```
-- **Deleted active elements are inert.** A deleted `style`, `script`, `link`, `meta` or `base`,
-  a deleted head, and a deleted element holding one of these (a `style` in an `svg`) are emitted
-  inside `<template data-diff-node="del" data-operation-index="…">`: a deleted style sheet in a
-  `<del>` still styled the page.
+- **Head content stays in the head.** In a document, head content before the body (`title`,
+  `meta`, `link`, `style`, `script`, …) goes into the head even when the document writes no
+  `<head>`; an `<ins>` or `<del>` there would end the head. So deleted head content is inert
+  (see below) and inserted head content is marked on its start tag:
+
+  ```html
+  <!-- <!doctype html><title>A</title><p>x</p> → <!doctype html><title>B</title><p>x</p> -->
+  <!doctype html><template data-diff-node="del" data-operation-index="1"><title>A</title></template><title data-diff-node="ins" data-operation-index="1">B</title><p>x</p>
+  ```
+- **The doctype comes first.** Only a doctype at the start of a document sets its mode (an
+  `<ins>` around one left the output in quirks mode). The new document's doctype is emitted
+  first, unwrapped; when the doctypes differ (one added, removed or changed), an html start
+  tag with `data-diff-doctype="ins"`, `"del"` or `"changed"` and the operation index follows it
+  (the parser merges it into the document's html element):
+
+  ```html
+  <!-- <p>x</p> → <!doctype html><p>x</p> -->
+  <!doctype html><html data-diff-doctype="ins" data-operation-index="0"><p>x</p>
+  ```
+- **Elements that only fit a specific parent are marked on their start tag.** A whole (atomic)
+  `tr`, `td`, `th`, `tbody`, `thead`, `tfoot`, `caption`, `colgroup`, `li`, `dt`, `dd`,
+  `option` or `optgroup` gets `data-diff-node` instead of a wrapper (the parser moved a `<del>`
+  around a row out of the table). Inside a `select` the parser ignores `<ins>` and `<del>`, so a
+  change there holds the whole option (or option group, or select), shown as the old and the
+  new option:
+
+  ```html
+  <!-- <select><option>Red</option></select> → <select><option>Blue</option></select> -->
+  <select><option data-diff-node="del" data-operation-index="1">Red</option><option data-diff-node="ins" data-operation-index="1">Blue</option></select>
+  ```
+- **Deleted content does not act.** A deleted `style`, `script`, `link`, `meta`, `base`, svg
+  `style` or `script`, `iframe`, `embed`, `object` or `frame`, and a deleted head, are emitted
+  inside `<template data-diff-node="del" data-operation-index="…">`, whose content the browser
+  never renders or runs (a deleted style sheet in a `<del>` still styled the page; a deleted
+  iframe still loaded). In svg or MathML content, where `<template>` is not an HTML template,
+  the template is inside a `foreignObject` (svg) or `mtext` (MathML) marked
+  `data-diff-node="del"`. Inside a deleted whole element (an atomic `svg` icon with a `style`,
+  a link holding a `script`) only those descendants are made inert; the rest still shows. In
+  every deleted start tag, event handler attributes (`on…`), `autoplay` and `autofocus` are
+  renamed `data-diff-deleted-…` (`onerror` → `data-diff-deleted-onerror`).
 
   ```html
   <!-- <p>a</p><style>p{}</style> → <p>a</p> -->
   <p>a</p><template data-diff-node="del" data-operation-index="1"><style>p{}</style></template>
+  <!-- <iframe srcdoc="old"></iframe><p>x</p> → <p>x</p> -->
+  <template data-diff-node="del" data-operation-index="0"><iframe srcdoc="old"></iframe></template><p>x</p>
   ```
 - **Restricted void elements** (`col`, `source`, `track`, `param`, `area`, and inserted `link`,
   `meta`, `base`) are marked with `data-diff-node` on the tag, never wrapped:
@@ -228,13 +290,15 @@ version because some outputs differ and invalid options now throw.
   <!-- <table><colgroup></colgroup></table> → <table><colgroup><col></colgroup></table> -->
   <table><colgroup><col data-diff-node="ins" data-operation-index="1"></colgroup></table>
   ```
-- **No duplicate ids.** In an element emitted as deleted, `id` is renamed `data-diff-deleted-id`.
-- **Reserved attributes.** `data-diff-node`, `data-diff-deleted-id` and the call's operation
-  index attribute (`data-operation-index`, or `data-<prefix>-operation-index` with the prefix in
-  ASCII lower case, as HTML reads attribute names) are the diff's
-  own markup: an input start tag carrying one makes `diff` throw a `ReservedAttributeError` (a
-  `TypeError`), even when the inputs are identical. Text, comments, script source and
-  unterminated tags may contain the names.
+- **No duplicate ids.** In every start tag of deleted content, including tags inside a deleted
+  atomic element (not inside attribute values or raw text), `id` is renamed
+  `data-diff-deleted-id`.
+- **Reserved attributes.** `data-diff-node`, `data-diff-doctype`, every attribute beginning with
+  `data-diff-deleted-`, and the call's operation index attribute (`data-operation-index`, or
+  `data-<prefix>-operation-index` with the prefix in ASCII lower case, as HTML reads attribute
+  names) are the diff's own markup: an input start tag carrying one makes `diff` throw a
+  `ReservedAttributeError` (a `TypeError`), even when the inputs are identical. Text, comments,
+  script source and unterminated tags may contain the names.
 
 ### Matching and performance
 
@@ -305,8 +369,9 @@ version because some outputs differ and invalid options now throw.
 
 - **Attribute-only changes show no marker**: `<p class="a">x</p>` → `<p class="b">x</p>` outputs
   `<p class="b">x</p>`. Tags are compared by name; the output carries the new document's
-  attributes. The exceptions are a link's `href`, an image's or iframe's `src`, an object's
-  `data`, an iframe's `srcdoc`, and atomic elements other than links (`svg`, `math`, `video`,
+  attributes. The exceptions are a link's `href`, an iframe's `src` and `srcdoc`, an object's
+  `data`, the attributes that decide what an `img`, `embed`, `audio`, `video`, `source` or
+  `input` shows (see above), and atomic elements other than links (`svg`, `math`, `video`,
   `script`, …), which are compared by their content.
 - **Comments are removed** from the output, except a comment inside a word (`a<!-- -->b`), which
   stays in the word's text so that the output keeps the input's bytes, a comment right after a
@@ -314,10 +379,21 @@ version because some outputs differ and invalid options now throw.
   element, which stays in that element. Identical inputs are returned unchanged,
   comments included.
 - **Unchanged tokens are emitted in the new document's spelling**, and collapsible whitespace that
-  only the old document has is not shown.
+  only the old document has is not shown. Where that whitespace is the only content after a
+  formatting element was closed, the element the parser would reopen around it is not shown
+  either.
+- **Structure the model leaves out**: content written directly in a table outside its cells,
+  which the parser moves before the table (foster parenting); an implied `tbody` around rows
+  written directly in a table, when a deleted row is followed by an inserted caption or column
+  group; breakout start tags in svg or MathML content (`<svg><p>`); misnesting inside an atomic
+  element (`<a href="x"><b>1</a>2`: the link is one token); tags other than options inside a
+  `select`; quirks mode, where a `table` does not end an open `p`; and end tags the parser
+  ignores that still restructure misnested formatting elements. On such input a change can be
+  shown in a slightly different structure than the documents have. Misnesting that nests many
+  levels deep makes the HTML parser itself do quadratic work, and the diff too.
 - **The output is not sanitized.** It contains the markup of both inputs, including inserted
-  scripts, event handler attributes and links (deleted active elements are inert, see above). If either input is untrusted, sanitize the output
-  before rendering it.
+  scripts, event handler attributes and links (deleted content does not act, see above). If
+  either input is untrusted, sanitize the output before rendering it.
 
 ## Origin
 
@@ -427,10 +503,11 @@ when `html` is not a string). Each token is an object:
   `&` or a reference without `;`; a comment inside an atomic element stays in its `string`.
 - `key`: the value tokens are compared by; tokens with equal keys are the same. For text,
   character references are decoded (`&copy;` and `©` have the same key), comments are left out
-  (`a<!--x-->b` has the key `ab`) and runs of HTML whitespace are one space (a non-breaking
-  space stays itself; inside `pre` and `listing` whitespace is kept as written). Tags and whole
-  elements have the keys described above: a link's `href` and content, an image's `src`, an
-  atomic element's content; any other tag its name.
+  (`a<!--x-->b` has the key `ab`) and runs of HTML whitespace and non-breaking spaces are one
+  space (inside `pre` and `listing` whitespace is kept as written, a non-breaking space as a
+  space). Tags and whole elements have the keys described above: a link's `href` and content,
+  an image's `src` and `srcset`, an atomic element's content; a doctype its text; any other tag
+  its name.
 - `unterminated: true` (only when true): the input ends inside this token (an unclosed attribute
   quote, a tag without `>`, `plaintext`, a `script` that ends double-escaped, an unclosed bogus
   comment or CDATA section). It runs to the end of the input and is the last token (or follows
@@ -441,8 +518,9 @@ when `html` is not a string). Each token is an object:
 - `preformatted: true` (only when true): a whitespace token inside `pre` or `listing`, keyed by
   its exact text.
 - `implied: true` (only when true): an end tag HTML implies where the document leaves it out (an
-  `li` ended by the next `li` or by `</ul>`). Its `string` is `''` and its `key` is that of the
-  written end tag (`</li>`).
+  `li` ended by the next `li` or by `</ul>`, any element left open when an enclosing element or
+  the input ends, a formatting element where the parser stops reopening it). Its `string` is
+  `''` and its `key` is that of the written end tag (`</li>`).
 
 ```javascript
 diff.htmlToTokens('<ul><li>A</ul>');

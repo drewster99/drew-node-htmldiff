@@ -130,14 +130,17 @@ describe('Review fixes, Phase 2: tokenizer', function(){
 
         // 8A.4: an unclosed raw text element (script) runs to the end of input, as in HTML,
         // where its content is never markup; other atomic elements stay ordinary markup.
+        // 9B.2: the end of the input ends the element, written as an implied end token ('').
         it('should tokenize an unclosed atomic element as ordinary markup', function(){
-            expect(strings('<a href="x">one two')).to.eql(['<a href="x">', 'one', ' ', 'two']);
-            expect(strings('<svg>one two')).to.eql(['<svg>', 'one', ' ', 'two']);
+            expect(strings('<a href="x">one two')).to.eql(['<a href="x">', 'one', ' ', 'two',
+                '']);
+            expect(strings('<svg>one two')).to.eql(['<svg>', 'one', ' ', 'two', '']);
             expect(strings('<script>one two')).to.eql(['<script>one two']);
         });
 
         it('should still find a closed element inside an unclosed one of the same name', function(){
-            expect(strings('<a><a>x</a> y')).to.eql(['<a>', '<a>x</a>', ' ', 'y']);
+            // 9B.2: the outer a ends at the end of the input (an implied end token, '').
+            expect(strings('<a><a>x</a> y')).to.eql(['<a>', '<a>x</a>', ' ', 'y', '']);
         });
 
         it('should show changes after an unclosed atomic element', function(){
@@ -152,8 +155,11 @@ describe('Review fixes, Phase 2: tokenizer', function(){
 
             // Best of three, so that a busy machine does not fail the test; linear work takes
             // about 30 ms here, the quadratic tokenizer took seconds at this size.
+            // 9B.8: each <a> ends the open one (the parser's adoption agency for a), so every
+            // <a> but the last is followed by an implied end token, and the last ends at the
+            // end of the input.
             expect(timing.bestOfThree(function(){
-                expect(diff.htmlToTokens(html).length).to.equal(40000);
+                expect(diff.htmlToTokens(html).length).to.equal(60000);
             })).to.be.below(1000);
         });
     });
@@ -211,7 +217,9 @@ describe('Review fixes, Phase 2: tokenizer', function(){
 
         it('should run an unterminated CDATA section or bogus comment to the end of input', function(){
             expect(strings('<![CDATA[ a b')).to.eql(['<![CDATA[ a b']);
-            expect(strings('<svg><![CDATA[ a > b', 'a')).to.eql(['<svg>', '<![CDATA[ a > b']);
+            // 9B.2: the svg ends before the unterminated last token (an implied end, '').
+            expect(strings('<svg><![CDATA[ a > b', 'a')).to.eql(['<svg>', '',
+                '<![CDATA[ a > b']);
         });
     });
 
@@ -308,7 +316,8 @@ describe('Review fixes, Phase 2: tokenizer', function(){
         });
 
         it('should tokenize and key a long run of incomplete end tags quickly', function(){
-            tokenizesQuickly('<a>' + new Array(50001).join('</a'), 2);
+            // 9B.2: the a ends before the unterminated rest (an implied end token).
+            tokenizesQuickly('<a>' + new Array(50001).join('</a'), 3);
         });
     });
 });

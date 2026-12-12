@@ -740,6 +740,10 @@ kept comments, foreignObject, script escapes) found no failure; the old library 
   DPLA 2026-06-08 one, 2026-06-18 one, 2026-10-26 25); with spaces and nbsp removed both sides
   are unchanged and all other markers are equal, except DPLA 2026-06-18 where one inserted
   sentence is aligned one phrase differently (same text inserted).
+- Reversed in part by 9B.9 (Andrew, 2026-12-11): a non-breaking space and a space compare equal
+  everywhere; the rest of 9A.5 stands (pre/listing whitespace exact apart from that, the
+  dropped newline after `<pre>`). The 8 documents above return to their pre-9A marking (see
+  9B Result).
 
 ### 9B — Rendering and keys
 | # | Finding | Fix |
@@ -751,6 +755,133 @@ kept comments, foreignObject, script escapes) found no failure; the old library 
 | 9B.5 | Deleted atomic descendants keep live duplicate ids (C3-12) | Rename ids on every start tag in a deleted subtree (not in attribute values or raw text) |
 | 9B.6 | Deleted content still acts (iframes load, autoplay media play, `on*` handlers run); the inert template hides all text of a deleted element that contains a style/script (C3-13, K3-10) | In deleted content: iframe/embed/object/frame elements go into inert templates; `on*` attributes and `autoplay` are renamed `data-diff-deleted-…`; a deleted element containing an active descendant keeps its visible text — only the active descendants are made inert |
 | 9B.7 | Keys: `object` `data` key collides with markup (C3-9); attribute-only changes to embedded/visible content (`img srcset`, `embed src`, `audio`/`video`/`source src`/`srcset`, `input value`) unmarked (K3-9) | Structured keys for object (data presence/value/content) and for these resource/value attributes |
+| 9B.8 | (added) Misnested formatting elements (`<b>a<p>b</b>c</p>`): HTML's adoption agency algorithm and reopening of formatting elements; `dom.modeledAsHtml` filtered such inputs out of the parse5 checks | Model the parser's structure in the pairing so outputs project correctly; remove the filter or narrow it to a documented, tested remainder, so the projection runs on all baseline pairs |
+| 9B.9 | (added, decision Andrew 2026-12-11) A space ↔ non-breaking space swap is marked (9A.5); the site must not record a version or highlight a change for that alone | A non-breaking space and a space compare equal everywhere: text, pre/listing, link and atomic content keys; output keeps the after spelling |
+
+Result: 9B.1–9B.9 are done. Tests: `test/review_phase9b.spec.js` (69 cases); against `96bc438`
+45 failed, the other 24 pin behaviour that held (text-only changes inside misnested input,
+inserted handlers stay, datalist options, an unchanged doctype, …). Among them are 6 growth
+tests of the new model's time; 3 failed against `96bc438` too (×8.8–12 per ×4 input), and two
+other shapes (distinct open formatting elements, nested tables) went quadratic in the new model
+during the phase (Noah's Ark scan, `shift()` of waiting implied ends) and were fixed. Every case
+also passes the parse5 checks.
+
+- 9B.2/9B.8 (one design): `readStructure` is rewritten as a model of the HTML parser's tree
+  construction: a stack of open elements with O(1) scope tests through index stacks, the list
+  of active formatting elements with markers, reconstruction, Noah's Ark (for start tags written
+  identically), the adoption agency algorithm, the "in body" start and end tag rules (p
+  closing, li/dd/dt, headings, buttons, `a` and `nobr`, ruby, special elements stopping "any
+  other end tag"), table parts (a td ends the open cell, a tr the open row, …; outside a table
+  they are ignored), select (only options, option groups and hr are elements; other tags
+  ignored), foreign content end tags (the innermost foreign element of the name above every
+  HTML element, else HTML rules), and the head phases of a document. Every element ends where
+  the parser pops it (an implied end token unless an explicit end tag ends it): elements left
+  open at an ancestor's end or at the end of the input included (9B.2). A formatting element and
+  every copy the parser makes of it are one element ("family") that ends when no copy is open
+  and it has left the formatting list, so its pair can cross other pairs
+  (`<b>…<p>…</b>…</p>`); `balanceOperations` already handles crossing pairs (it widens to
+  contain partners), and the renderer writes implied ends innermost first. An end tag the
+  parser ignores has no partner; deleted, it is left out of the output (9B.2); a `</p>` with
+  no open p and `</br>` are elements. `</h2>` closing an h1 and `</td>` closing a th pair with
+  the element they end (otherwise the written-out implied end and the explicit tag each closed
+  one heading). Implied end tokens already in the input are matched with the ends the model
+  finds there (reading twice adds nothing). At the end of the input the formatting list is
+  emptied before the stack is popped, so an element still open ends innermost first
+  (`<p>keep <i>old` deletes only the i).
+- 9B.3: in an equal operation the implied end tokens just before the next operation are
+  written out.
+- 9B.1: whole (atomic) `tr`, `td`, `th`, `tbody`, `thead`, `tfoot`, `caption`, `colgroup`, `li`,
+  `dt`, `dd`, `option`, `optgroup` are marked by `data-diff-node`. Inside a select,
+  `readStructure` gives each token that is not an option/option group element (collapsible
+  whitespace excepted) the start of its option, option group or select; `balanceOperations`
+  widens the change to hold that element, and `renderChange` emits its content unwrapped. The
+  `<select>` exclusion in `structure.expectBothSidesRebuilt` is removed.
+- 9B.4: `readStructure` marks tokens the parser puts into the head (written or implied) when the
+  input is a document (doctype or html/head/body tag; both inputs read as documents if either
+  is); there deleted content is inert and inserted content is marked on its start tag
+  (decision: per element, rather than the whole-head "changed" rule, which needs a head
+  token). Doctypes: keyed by their whole text (ASCII lower case, whitespace collapsed); never
+  rendered where their operations are; the after document's leading doctype is emitted first;
+  a differing leading doctype is recorded as `<html data-diff-doctype="ins|del|changed"
+  data-operation-index="N">` right after it (decision: the old doctype text is not recorded).
+  `data-diff-doctype` is reserved. `test/helpers/dom.js` checks the document mode (quirks,
+  limited-quirks, no-quirks) of a document's output against the after document.
+- 9B.5/9B.6: `renamedDeletedAttributes` renames `id`, `on…`, `autoplay` and (decision)
+  `autofocus` in every deleted start tag; `deactivatedMarkup` does it inside deleted whole
+  tokens and wraps active (HTML style/script/link/meta/base, svg style/script) and embedded
+  (iframe/embed/object/frame) descendants whole in an inert container, so the rest still
+  shows; such elements as tokens or whole elements in a change are inert. The container
+  (`inertMarkup`, 9A note): a template in HTML content; in svg content
+  `<foreignObject data-diff-node="del"><template data-diff-node="del">…</template></foreignObject>`,
+  in MathML `<mtext>` likewise (both HTML integration points, so the template is an HTML template;
+  checked with parse5: the style is in the template's content fragment). Every
+  `data-diff-deleted-*` name is reserved. html and body start tags are never marked (the parser
+  merges them into one element; a marked one marked the whole document).
+- 9B.7: `object` always has the structured key `<object[ data=…]>content</object>`;
+  `RESOURCE_ATTRIBUTE_NAMES` (img src/srcset, embed src, audio src, video src/poster (decision:
+  poster added), source src/srcset, input value) key those elements by presence and value.
+- 9B.9: `collapseWhitespace` collapses U+00A0 with HTML whitespace; preformatted whitespace keys,
+  pre content in `contentKey`, and textarea/xmp raw text keys write U+00A0 as a space (decision:
+  script and style source stay exact). A non-breaking space alone is collapsible whitespace.
+- `<pre>&#10;x` (decision, against the task note): HTML drops the newline here too: a character
+  reference makes the same LF character token the tree builder drops after `<pre>`/`<listing>`
+  (parse5 agrees), so `droppedNewlineLength` makes an LF reference part of the start tag's
+  token, like a literal newline. A CR reference is kept.
+- Wrappers and reopening (found by fuzzing): a wrapper's start tag makes the parser reopen
+  waiting formatting elements, which the wrapped content may not (a script, an hr, a lone
+  `</p>`); where some wait (`reconstructionPending` from `readStructure`) such elements are
+  marked by attribute, a lone `</p>` as `<p data-diff-node>…</p>`.
+- Performance: `documentStructures` reads both structures once per `diff` and passes them to
+  balancing and rendering (`calculateOperations` takes them as an optional third argument).
+  DPLA v1 → v2 in the same run under load 130–200: 431–443 ms before, 493–502 ms after.
+- Test helpers: `dom.outsideModel(html, atomicTags)` replaces `dom.modeledAsHtml`: an input is
+  outside the model when the parser puts an element whose start tag lies inside an atomic token,
+  an outermost svg/math element or a table outside that element (misnesting inside an atomic
+  element, foreign breakouts, foster parenting). Check (a) counts marker attributes once per
+  source start tag (the parser copies formatting elements, attributes and all); the before
+  projection unwraps the inert foreignObject/mtext holder. `structure.js`: a formatting
+  element's end tag implies no end inside it (such input is not properly nested);
+  `reconstruct` restores deleted markup inside tokens (inert containers unwrapped,
+  `data-diff-deleted-` names restored) and reads `data-diff-node` from a token's leading start
+  tag only; the parse5 checks run for every input outside the model, nested or not.
+- Remainder (documented in README *Known behaviour*, tested by `dom.outsideModel` and the
+  growth tests): foster parenting; an implied tbody when a deleted row is followed by an
+  inserted caption or column group; foreign breakouts; misnesting inside atomic elements; tags
+  other than options in a select; quirks mode (a table does not end an open p); ignored end
+  tags that still restructure misnested formatting elements; before-only whitespace that is
+  the only content after a formatting element was closed (the reopened element is not shown,
+  part of the before-only whitespace loss); adversarial misnesting nested n deep is quadratic,
+  as in the HTML parser itself (parse5 runs out of memory at n = 20,000).
+- Existing tests changed to pin the more correct behaviour (standing permission): `diff.spec.js`
+  and Phase 3/9A nbsp cases now equal (9B.9); `render_operations.spec.js` deleted iframe inert;
+  Phase 2 unclosed atomic elements, the unclosed outer `<a>`, the unterminated CDATA in svg and
+  the run of incomplete end tags gain implied end tokens, 20,000 `<a>x` give 60,000 tokens
+  (each `<a>` ends the open one); Phase 8A iframe raw text inert, the link holding a script shows
+  with only the script inert, CDATA in svg and the Kelvin-sign element gain implied ends; Phase
+  8B svg icon and link keep their visible parts, deleted srcdoc iframe inert, implied `</li>` and
+  `</p>` written before a change, `<x-y><p>a</x-y>` ends p and x-y at the end (the parser
+  ignores `</x-y>`), `<p><xmp>` ends the p; Phase 9A deleted svg style in a foreignObject
+  holder, `</foreignObject></svg>` after an open p are ignored (the p, foreignObject and svg end
+  at the end; parse5 agrees), the baseline projection runs for every pair outside the model;
+  timeouts (not limits on growth) on the 9A linear-time scan test and the 8C rebuild suite
+  (load averages near 200). `matching_baseline.json` regenerated: 66 cases' match indexes
+  changed (implied end tokens shift indexes), 13 in matched text, every one gaining a
+  whitespace or nbsp token (none lost); 41 outputs changed, all improvements (equal whitespace
+  no longer inside a change, unpaired deleted end tags dropped, spans paired, inert iframes,
+  nbsp swaps unmarked); all 340 directed pairs pass the parse5 checks (138 were checked
+  before), and none is outside the model.
+- Fuzz (scratch): the 9A generator, 8,000 diffs: no failure. Valid tables, lists, selects,
+  definition lists and paragraphs with omitted end tags and formatting, 3,978 diffs: 20 failures
+  (the implied-tbody remainder). Random misnested formatting/block fragments, 2,880 diffs per
+  seed: about 1.7% fail (before-only whitespace and restructuring ignored end tags). Random
+  fragments of every construct (tables, selects, forms, documents, svg): about 18% fail, almost
+  all with misplaced table content, select content or forms. No exception in any run.
+- Real data: DPLA v1 → v2 `del 23 wifi dels 11`, output byte-identical. All snapshot pairs (66
+  documents; 2 DPLA snapshots without `.main-content` skipped): 58 outputs byte-identical, 8
+  changed, exactly the 8 that 9A changed through space ↔ nbsp edits; 7 are byte-identical to
+  their pre-9A output; DPLA 2026-06-08 differs from its pre-9A output by one marker: Apple's
+  `&nbsp;` → `&nbsp;&nbsp;` is no longer marked (non-breaking spaces collapse like spaces now;
+  before 9A they did not collapse). All 66 outputs pass the parse5 checks, none outside the model.
 
 ### 9C — Matching
 | # | Finding | Fix |

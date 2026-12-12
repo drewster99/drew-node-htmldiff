@@ -944,261 +944,1082 @@
         'track', 'wbr']);
 
     /**
-     * HTML's optional end tags (the "Optional tags" rules of the HTML standard): for each element
-     * whose end tag may be omitted, the start tags that end it when they follow it. Each of these
-     * elements also ends when its parent ends (a p only when the parent is not one of
-     * P_PARENTS_KEEPING_IT_OPEN). colgroup is not listed: any start tag but col and template ends
-     * it (see endsColgroup).
+     * The HTML parser's "special" elements in the HTML namespace: an end tag that is not theirs
+     * stops at them ("any other end tag"), and the adoption agency's furthest block is one.
      */
-    var CLOSED_BY_START_TAGS = {
-        li: ['li'],
-        dt: ['dt', 'dd'],
-        dd: ['dd', 'dt'],
-        p: ['address', 'article', 'aside', 'blockquote', 'details', 'dialog', 'div', 'dl',
-            'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5',
-            'h6', 'header', 'hgroup', 'hr', 'main', 'menu', 'nav', 'ol', 'p', 'pre', 'search',
-            'section', 'table', 'ul'],
-        rt: ['rt', 'rp'],
-        rp: ['rt', 'rp'],
-        optgroup: ['optgroup', 'hr'],
-        option: ['option', 'optgroup', 'hr'],
-        thead: ['tbody', 'tfoot'],
-        tbody: ['tbody', 'tfoot'],
-        tfoot: [],
-        tr: ['tr'],
-        td: ['td', 'th'],
-        th: ['td', 'th']
-    };
+    var SPECIAL_ELEMENT_NAMES = new Set(['address', 'applet', 'area', 'article', 'aside', 'base',
+        'basefont', 'bgsound', 'blockquote', 'body', 'br', 'button', 'caption', 'center', 'col',
+        'colgroup', 'dd', 'details', 'dir', 'div', 'dl', 'dt', 'embed', 'fieldset', 'figcaption',
+        'figure', 'footer', 'form', 'frame', 'frameset', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'head', 'header', 'hgroup', 'hr', 'html', 'iframe', 'img', 'input', 'keygen', 'li', 'link',
+        'listing', 'main', 'marquee', 'menu', 'meta', 'nav', 'noembed', 'noframes', 'noscript',
+        'object', 'ol', 'p', 'param', 'plaintext', 'pre', 'script', 'search', 'section', 'select',
+        'source', 'style', 'summary', 'table', 'tbody', 'td', 'template', 'textarea', 'tfoot',
+        'th', 'thead', 'title', 'tr', 'track', 'ul', 'wbr', 'xmp']);
 
     /**
-     * The element whose end tag is implied by every start tag but col and template.
+     * The formatting elements: the parser keeps them in its list of active formatting elements,
+     * reopens them (as new elements) where content follows after they were closed by another
+     * element's end, and restructures misnested ones with the adoption agency algorithm.
      */
-    var COLGROUP_TAG_NAME = 'colgroup';
+    var FORMATTING_ELEMENT_NAMES = new Set(['a', 'b', 'big', 'code', 'em', 'font', 'i', 'nobr',
+        's', 'small', 'strike', 'strong', 'tt', 'u']);
 
     /**
-     * The elements a p cannot end with: a p in one of these, or in an autonomous custom element
-     * (a name with '-'), needs its end tag, as the HTML standard's p rule says.
+     * The HTML elements that bound the parser's default element scope (svg and MathML
+     * integration points bound it too, see isScopeBoundary).
      */
-    var P_PARENTS_KEEPING_IT_OPEN = new Set(['a', 'audio', 'del', 'ins', 'map', 'noscript',
-        'video']);
+    var SCOPE_BOUNDARY_NAMES = new Set(['applet', 'caption', 'html', 'table', 'td', 'th',
+        'marquee', 'object', 'template']);
 
     /**
-     * For each start tag name, the names of the elements it ends: CLOSED_BY_START_TAGS turned
-     * around, so that a start tag looks up only the elements it can end.
+     * The elements whose end tag the parser implies before most end tags ("generate implied end
+     * tags").
      */
-    var ELEMENTS_ENDED_BY_START_TAG = (function(){
-        var ended = new Map();
-        Object.keys(CLOSED_BY_START_TAGS).forEach(function(element){
-            CLOSED_BY_START_TAGS[element].forEach(function(startTag){
-                if (!ended.has(startTag)){
-                    ended.set(startTag, []);
-                }
-                ended.get(startTag).push(element);
-            });
-        });
-        return ended;
-    })();
+    var IMPLIED_END_TAG_NAMES = new Set(['dd', 'dt', 'li', 'optgroup', 'option', 'p', 'rb', 'rp',
+        'rt', 'rtc']);
 
     /**
-     * Checks whether an element with an optional end tag may end because its parent ends.
-     *
-     * @param {string} name The element's name.
-     * @param {string|null} parentName The name of the element it is in, or null at the top.
-     *
-     * @return {boolean} True if the element's end tag may be omitted at its parent's end.
+     * The elements that put a marker in the list of active formatting elements: formatting
+     * elements opened inside one never reach out of it (the list is cleared to the marker when
+     * the element ends).
      */
-    function mayEndWithParent(name, parentName){
-        if (name !== COLGROUP_TAG_NAME && !CLOSED_BY_START_TAGS.hasOwnProperty(name)){
-            return false;
-        }
-        return name !== 'p' || parentName === null ||
-            (!P_PARENTS_KEEPING_IT_OPEN.has(parentName) && parentName.indexOf('-') === -1);
-    }
+    var MARKER_ELEMENT_NAMES = new Set(['applet', 'caption', 'marquee', 'object', 'td', 'template',
+        'th']);
+
+    /**
+     * The start tags that end an open p in button scope before they are inserted.
+     */
+    var P_CLOSING_START_TAG_NAMES = new Set(['address', 'article', 'aside', 'blockquote',
+        'center', 'details', 'dialog', 'dir', 'div', 'dl', 'fieldset', 'figcaption', 'figure',
+        'footer', 'header', 'hgroup', 'main', 'menu', 'nav', 'ol', 'p', 'search', 'section',
+        'summary', 'ul', 'pre', 'listing', 'form', 'plaintext', 'table', 'hr', 'xmp', 'h1', 'h2',
+        'h3', 'h4', 'h5', 'h6', 'li', 'dd', 'dt']);
+
+    /**
+     * The end tags that end their element only when it is in scope, after the implied end tags
+     * (the parser's block end tags).
+     */
+    var BLOCK_END_TAG_NAMES = new Set(['address', 'article', 'aside', 'blockquote', 'button',
+        'center', 'details', 'dialog', 'dir', 'div', 'dl', 'fieldset', 'figcaption', 'figure',
+        'footer', 'form', 'header', 'hgroup', 'listing', 'main', 'menu', 'nav', 'ol', 'pre',
+        'search', 'section', 'summary', 'ul', 'applet', 'marquee', 'object']);
+
+    var HEADING_NAMES = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+    /**
+     * The start tags before which the parser does not reopen closed formatting elements (it
+     * does for text and for every other start tag in body).
+     */
+    var NON_RECONSTRUCTING_START_TAG_NAMES = new Set(['address', 'article', 'aside',
+        'blockquote', 'center', 'details', 'dialog', 'dir', 'div', 'dl', 'fieldset', 'figcaption',
+        'figure', 'footer', 'header', 'hgroup', 'main', 'menu', 'nav', 'ol', 'p', 'search',
+        'section', 'summary', 'ul', 'pre', 'listing', 'form', 'plaintext', 'table', 'hr', 'h1',
+        'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'dd', 'dt', 'textarea', 'iframe', 'noembed',
+        'noscript', 'script', 'style', 'title', 'base', 'basefont', 'bgsound', 'link', 'meta',
+        'noframes', 'template', 'param', 'source', 'track', 'rb', 'rp', 'rt', 'rtc', 'caption',
+        'col', 'colgroup', 'frame', 'head', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'html',
+        'body', 'frameset']);
+
+    /**
+     * The elements that belong in a document's head: before any body content they go into the
+     * head, written or implied (`<!doctype html><title>A</title>` has a head the input does not
+     * write).
+     */
+    var HEAD_CONTENT_NAMES = new Set(['base', 'basefont', 'bgsound', 'link', 'meta', 'noframes',
+        'noscript', 'script', 'style', 'template', 'title']);
+
+    /**
+     * Table part start tags: valid only inside a table, where each ends the open table parts
+     * at or below its level (a td ends the open cell, a tr the open row and cell, a tbody the
+     * open row group); outside a table the parser ignores them.
+     */
+    var TABLE_PART_NAMES = new Set(['caption', 'colgroup', 'col', 'tbody', 'thead', 'tfoot', 'tr',
+        'td', 'th']);
+    var TABLE_CONTEXT_NAMES = new Set(['table', 'tbody', 'thead', 'tfoot', 'tr']);
 
     /**
      * What a token is in the element structure, see readStructure.
      */
     var TagRole = {
-        // A start tag that needs an end tag.
+        // A start tag: of an element (its partner is where the element ends), or one the HTML
+        // parser ignores (partner -1).
         start: 'start',
-        // An end tag, written or implied.
+        // An end tag, written or implied: where an element ends (partner: its start tag), or
+        // one the parser ignores (partner -1).
         end: 'end',
-        // A start tag that is a whole element: a void element, or a self-closing foreign one.
+        // A tag that is a whole element: a void element, a self-closing foreign one, and the
+        // end tags the parser turns into elements (`</br>`, a `</p>` with no open p).
         complete: 'complete'
     };
 
     /**
-     * Reads the element structure of a token list: which start tag each end tag closes, and where
-     * HTML implies end tags the document leaves out. This is the one definition of tag pairing:
-     * the tokenizer adds the implied end tags it finds (see tokenize), balanceOperations keeps
-     * changes balanced with the partners, and render marks whole changed elements with them, so
-     * none of these can disagree about which tags belong together.
+     * Checks whether a token string is a doctype.
      *
-     * - A start tag is complete (needs no end tag) if it is a void element, or self-closing in
-     *   svg or math content or of svg or math themselves. Inside an integration point (an svg
-     *   foreignObject, desc or title; a MathML text integration point or HTML annotation-xml) the
-     *   content is HTML again (see elementHoldsHTML). HTML ignores the '/' of any other
-     *   start tag: `<div/>` needs `</div>`, and treating it as complete crossed tags.
-     * - In HTML content a start tag ends the open element it implies the end of (an li before
-     *   another li, a p before a div, a td before the next td; see CLOSED_BY_START_TAGS), with
-     *   any elements inside it that may end with their parent. Without this, `<ul><li>A</ul>`
-     *   deleted left an empty li behind.
-     * - An end tag closes the innermost open element of its name, as an HTML parser does. The
-     *   elements opened inside it and left open end there implicitly if they may end with their
-     *   parent (an li at `</ul>`); otherwise they are unpaired (input not properly nested). An end
-     *   tag with no open element of its name is unpaired.
-     * - At the end of the tokens, open elements that may end with their parent end implicitly;
-     *   others are unpaired. A last token that is unterminated (see createUnterminatedToken) stays
-     *   last: the implied ends come before it.
-     * - A token the tokenizer added for an implied end tag (implied: true) is an end tag. Once
-     *   they are added, reading the tokens again implies nothing more.
+     * @param {string} string A token's string.
      *
-     * Each start tag is pushed and popped once, and the element a start tag ends is found with a
-     * binary search, so the time is O(n log n) in the number of tokens, whatever the nesting.
+     * @return {boolean} True for `<!DOCTYPE …>` in any case.
+     */
+    function isDoctype(string){
+        return string.charCodeAt(1) === 33 && string[0] === '<' && /^<!doctype/i.test(string);
+    }
+
+    /**
+     * Checks whether a token list is a whole document rather than a fragment: it has a doctype
+     * or an html, head or body start tag. In a document, head content before any body content
+     * goes into the head (written or implied); in a fragment, shown inside a page's body, it
+     * stays where it is. The test helpers parse inputs the same way.
      *
      * @param {Array.<Object>} tokens The tokens.
      *
-     * @return {Object} {partners, roles, impliedEnds}: for each token the index of its partner tag
-     *    or -1, and its TagRole or null (text, whole elements, other markup); and the implied end
-     *    tags, in document order, each {position, name}: it goes just before the token at
-     *    `position` (tokens.length for the end).
+     * @return {boolean} True for a document.
      */
-    function readStructure(tokens){
+    function isDocumentTokens(tokens){
+        return tokens.some(function(token){
+            if (token.implied || token.string[0] !== '<'){
+                return false;
+            }
+            if (isDoctype(token.string)){
+                return true;
+            }
+            var name = leadingStartTagName(token.string);
+            return name === 'html' || name === HEAD_TAG_NAME || name === 'body';
+        });
+    }
+
+    /**
+     * Reads the element structure of a token list as the HTML parser's tree construction builds
+     * it: which token ends each element, and where HTML ends elements the document leaves open.
+     * This is the one definition of tag pairing: the tokenizer adds the implied end tags it
+     * finds (see tokenize), balanceOperations keeps changes balanced with the partners, and
+     * render marks whole changed elements with them, so none of these can disagree about which
+     * tags belong together.
+     *
+     * The model follows the parser's stack of open elements and list of active formatting
+     * elements ("in body", with the table, select and head rules that decide where elements
+     * end), because any simpler pairing disagreed with the browser on input that is not
+     * properly nested, and a change balanced by the simpler pairing was not balanced in the
+     * parsed output (9B.2, 9B.8):
+     * - An element ends when the parser pops it: at its own end tag, at an ancestor's end tag,
+     *   at a start tag that implies its end (an li before another li, a p before a div, a td
+     *   before the next td), or at the end of the input. Every element ends, not only those with
+     *   optional end tags: `<div><b>x</div>` ends the b at `</div>`, and a deleted b that never
+     *   ended made the rest of the output bold.
+     * - A formatting element (b, i, a, …) lives on after it is popped while it stays in the list
+     *   of active formatting elements: the parser reopens it as a new element where content
+     *   follows (`<p><b>x</p><p>y` makes y bold too), and the adoption agency algorithm moves
+     *   content out of a misnested one (`<b>a<p>b</b>c</p>`). Such an element and the copies the
+     *   parser makes of it are one element here: it ends where the last copy is popped and it
+     *   has left the list (its end tag, the end of an enclosing cell or object, or the end of
+     *   the input). So its pair of tags can cross other pairs (`<b>…<p>…</b>…</p>`); balancing
+     *   handles crossing pairs, and a change that holds one tag of such an element holds the
+     *   whole span in which the parser could reopen it.
+     * - An end tag the parser ignores (`</b>` with no open b, `</span>` across a div) has no
+     *   partner; a start tag it ignores (a td outside a table, most tags inside a select) has
+     *   none either.
+     * - An end tag closes what the parser closes: `</h2>` ends an open h1, and the start tag of
+     *   the element it ends keeps the explicit end tag as partner only when the names match;
+     *   otherwise the element ends implicitly just before it.
+     * Not modeled (documented limits): foster parenting moves content out of tables in the DOM
+     * but not here (pairing is unaffected); breakout start tags in svg/math content; misnesting
+     * inside an atomic element, which is one token; quirks mode, where a table does not end an
+     * open p; the Noah's Ark limit, only for start tags written identically.
+     *
+     * A token the tokenizer added for an implied end tag (implied: true) is matched with the
+     * end the model finds at that place, so that reading the tokens again implies nothing more.
+     *
+     * Time: each element is pushed and popped once and scope tests are O(1) through index
+     * stacks; the adoption agency and middle removals rebuild them (rare, bounded per end tag).
+     *
+     * @param {Array.<Object>} tokens The tokens.
+     * @param {boolean} [isDocument] Whether the tokens are read as a document (head content
+     *    goes into the head); by default, as isDocumentTokens says.
+     *
+     * @return {Object} {partners, roles, impliedEnds, inHead, selectContainers,
+     *    contentNamespaces, reconstructionPending}: for each token
+     *    the index of its partner tag or -1, and its TagRole or null (text, whole elements, other
+     *    markup); the implied end tags, in document order, each {position, name}: it goes just
+     *    before the token at `position` (tokens.length for the end); for each token whether the
+     *    parser puts it into the head; and for each token inside a select that the parser does
+     *    not treat as an option or option group element, the index of the start tag of the
+     *    option, option group or select it is in (-1 otherwise): an <ins> or <del> there is
+     *    ignored by the parser, so the change has to hold that whole element (see
+     *    balanceOperations, renderChange); and for each token the Namespace of the content it
+     *    is in (html inside an integration point), which decides how a deleted active element
+     *    there is made inert; and for each token whether the parser would reopen closed
+     *    formatting elements before inserting content there (see renderChange).
+     */
+    function readStructure(tokens, isDocument){
+        if (isDocument === undefined){
+            isDocument = isDocumentTokens(tokens);
+        }
         var partners = [];
         var roles = [];
         var impliedEnds = [];
-        // Open elements: {name, position, foreign, namespace, holdsHTML, reach}. foreign: in svg
-        // or MathML; holdsHTML: its content is HTML content (an HTML element or an integration
-        // point, see elementHoldsHTML). reach is the lowest stack index at which a start tag
-        // arriving while this element is on top may find an element to end: a start tag ends an
-        // element only through the elements above it, and only if each of them may end with its
-        // parent.
-        var open = [];
-        // For each name, the stack indexes of the open elements of that name, ascending.
-        var openIndexesByName = new Map();
+        var inHead = [];
+        var selectContainers = [];
+        var contentNamespaces = [];
+        var reconstructionPending = [];
 
-        function push(name, position, namespace, holdsHTML){
-            var parent = open.length ? open[open.length - 1] : null;
-            var index = open.length;
-            var reach = index;
-            var foreign = namespace !== Namespace.html;
-            if (!foreign && mayEndWithParent(name, parent ? parent.name : null)){
-                reach = parent ? parent.reach : 0;
-            }
-            open.push({name: name, position: position, foreign: foreign, namespace: namespace,
-                holdsHTML: holdsHTML, reach: reach});
-            if (!openIndexesByName.has(name)){
-                openIndexesByName.set(name, []);
-            }
-            openIndexesByName.get(name).push(index);
+        // The stack of open elements, each {name, namespace, holdsHTML, family, index, onStack}.
+        // family: {name, position (its start tag), members (its elements on the stack), entry
+        // (its entry in the formatting list or null), ended}.
+        var stack = [];
+        // The list of active formatting elements: {family, element, signature} or MARKER.
+        var MARKER = {marker: true};
+        var formatting = [];
+        // Index stacks over the stack of open elements, ascending, for O(1) scope tests.
+        var indexes;
+        function resetIndexes(){
+            indexes = {html: new Map(), foreign: new Map(), special: [], scope: [], listItem: [],
+                button: [], table: [], notOption: [], liStop: [], htmlElements: []};
         }
-        function pop(){
-            var element = open.pop();
-            openIndexesByName.get(element.name).pop();
+        function isScopeBoundary(element){
+            if (element.namespace === Namespace.html){
+                return SCOPE_BOUNDARY_NAMES.has(element.name);
+            }
+            return element.holdsHTML;
+        }
+        function addIndexes(element){
+            var at = element.index;
+            var byName = element.namespace === Namespace.html ? indexes.html : indexes.foreign;
+            if (!byName.has(element.name)){
+                byName.set(element.name, []);
+            }
+            byName.get(element.name).push(at);
+            var isHTML = element.namespace === Namespace.html;
+            var special = isHTML ? SPECIAL_ELEMENT_NAMES.has(element.name) : element.holdsHTML;
+            var boundary = isScopeBoundary(element);
+            if (special){
+                indexes.special.push(at);
+                if (!(isHTML && (element.name === 'address' || element.name === 'div' ||
+                        element.name === 'p'))){
+                    indexes.liStop.push(at);
+                }
+            }
+            if (boundary){
+                indexes.scope.push(at);
+            }
+            if (boundary || (isHTML && (element.name === 'ol' || element.name === 'ul'))){
+                indexes.listItem.push(at);
+            }
+            if (boundary || (isHTML && element.name === 'button')){
+                indexes.button.push(at);
+            }
+            if (isHTML && (element.name === 'html' || element.name === 'table' ||
+                    element.name === 'template')){
+                indexes.table.push(at);
+            }
+            if (!(isHTML && (element.name === 'option' || element.name === 'optgroup'))){
+                indexes.notOption.push(at);
+            }
+            if (isHTML){
+                indexes.htmlElements.push(at);
+            }
+        }
+        function removeTopIndexes(element){
+            var at = element.index;
+            var byName = element.namespace === Namespace.html ? indexes.html : indexes.foreign;
+            byName.get(element.name).pop();
+            ['special', 'scope', 'listItem', 'button', 'table', 'notOption', 'liStop',
+                'htmlElements'].forEach(function(kind){
+                var list = indexes[kind];
+                if (list.length && list[list.length - 1] === at){
+                    list.pop();
+                }
+            });
+        }
+        function rebuildIndexes(){
+            resetIndexes();
+            stack.forEach(function(element, at){
+                element.index = at;
+                addIndexes(element);
+            });
+        }
+        resetIndexes();
+        function lastOf(list){
+            return list && list.length ? list[list.length - 1] : -1;
+        }
+        function lastHTML(name){
+            return lastOf(indexes.html.get(name));
+        }
+        function current(){
+            return stack.length ? stack[stack.length - 1] : null;
+        }
+        function currentIs(name){
+            var top = current();
+            return !!top && top.namespace === Namespace.html && top.name === name;
+        }
+        function inScope(name, boundaries){
+            var at = lastHTML(name);
+            return at !== -1 && at >= lastOf(boundaries);
+        }
+
+        // The families that ended while the current token was read, in order.
+        var ended = [];
+        function maybeEnd(family){
+            if (!family.ended && family.members === 0 && !family.entry){
+                family.ended = true;
+                ended.push(family);
+            }
+        }
+        function createFamily(name, position, namespace){
+            return {name: name, position: position, namespace: namespace, members: 0,
+                entry: null, ended: false};
+        }
+        function push(family, namespace, holdsHTML){
+            var element = {name: family.name, namespace: namespace, holdsHTML: holdsHTML,
+                family: family, index: stack.length, onStack: true};
+            stack.push(element);
+            family.members++;
+            addIndexes(element);
             return element;
         }
-        // Whether the open element at `index` may end where its parent does.
-        function mayEndHere(index){
-            var element = open[index];
-            return !element.foreign &&
-                mayEndWithParent(element.name, index > 0 ? open[index - 1].name : null);
+        function removeEntry(entry){
+            var at = formatting.lastIndexOf(entry);
+            if (at !== -1){
+                formatting.splice(at, 1);
+                uncount(entry);
+            }
+            entry.family.entry = null;
+            maybeEnd(entry.family);
         }
-        // Ends the open elements above stack index `depth` at the token `position`: implicitly
-        // where HTML allows it, otherwise they are left unpaired.
-        function endDownTo(depth, position){
-            while (open.length > depth){
-                var allowed = mayEndHere(open.length - 1);
-                var element = pop();
-                if (allowed){
-                    impliedEnds.push({position: position, name: element.name});
+        function clearToMarker(){
+            while (formatting.length){
+                var entry = formatting.pop();
+                if (entry.marker){
+                    return;
                 }
+                uncount(entry);
+                entry.family.entry = null;
+                maybeEnd(entry.family);
             }
         }
-        // The lowest stack index at or above `reach` of an open element named `name`, or -1.
-        function lowestOpenAtOrAbove(name, reach){
-            var indexes = openIndexesByName.get(name);
-            if (!indexes || !indexes.length || indexes[indexes.length - 1] < reach){
-                return -1;
+        function afterRemoval(element){
+            element.onStack = false;
+            element.family.members--;
+            if (element.namespace === Namespace.html && MARKER_ELEMENT_NAMES.has(element.name)){
+                clearToMarker();
             }
-            var low = 0;
-            var high = indexes.length - 1;
-            while (low < high){
-                var middle = (low + high) >> 1;
-                if (indexes[middle] < reach){
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            return indexes[low];
+            maybeEnd(element.family);
         }
-        // Ends the elements a start tag implies the end of (see CLOSED_BY_START_TAGS).
-        function startTagEnds(name, position){
-            var top = open.length ? open[open.length - 1] : null;
-            if (!top || !top.holdsHTML){
+        function pop(){
+            var element = stack.pop();
+            removeTopIndexes(element);
+            afterRemoval(element);
+            return element;
+        }
+        // Pops up to and including the element at stack index `at`.
+        function popTo(at){
+            if (at < 0){
                 return;
             }
-            var target = -1;
-            function consider(candidate){
-                var index = lowestOpenAtOrAbove(candidate, top.reach);
-                if (index !== -1 && !open[index].foreign && (target === -1 || index < target)){
-                    target = index;
-                }
-            }
-            (ELEMENTS_ENDED_BY_START_TAG.get(name) || []).forEach(consider);
-            if (name !== 'col' && name !== 'template'){
-                consider(COLGROUP_TAG_NAME);
-            }
-            if (target !== -1){
-                // The target ends because the start tag follows it, whatever its parent; the
-                // elements above it end with it.
-                while (open.length > target + 1){
-                    impliedEnds.push({position: position, name: pop().name});
-                }
-                impliedEnds.push({position: position, name: pop().name});
+            while (stack.length > at){
+                pop();
             }
         }
+        // Removes an element from the middle of the stack (adoption agency, a misnested a).
+        function removeFromStack(element){
+            stack.splice(element.index, 1);
+            rebuildIndexes();
+            afterRemoval(element);
+        }
+        function generateImpliedEndTags(except){
+            for (;;){
+                var top = current();
+                if (!top || top.namespace !== Namespace.html ||
+                        !IMPLIED_END_TAG_NAMES.has(top.name) || top.name === except){
+                    return;
+                }
+                pop();
+            }
+        }
+        function closeP(){
+            if (inScope('p', indexes.button)){
+                generateImpliedEndTags('p');
+                popTo(lastHTML('p'));
+            }
+        }
+        function reconstruct(){
+            var last = formatting.length - 1;
+            if (last < 0 || formatting[last].marker || formatting[last].element.onStack){
+                return;
+            }
+            var first = last;
+            while (first > 0 && !formatting[first - 1].marker &&
+                    !formatting[first - 1].element.onStack){
+                first--;
+            }
+            for (var at = first; at <= last; at++){
+                var entry = formatting[at];
+                entry.element = push(entry.family, Namespace.html, true);
+            }
+        }
+        function lastFormattingEntry(name){
+            for (var at = formatting.length - 1; at >= 0; at--){
+                var entry = formatting[at];
+                if (entry.marker){
+                    return null;
+                }
+                if (entry.family.name === name){
+                    return entry;
+                }
+            }
+            return null;
+        }
+        // The number of entries in the list for each signature, so that the Noah's Ark scan
+        // runs only when three may already be there (distinct start tags: never).
+        var signatureCounts = new Map();
+        function pushFormatting(family, element, signature){
+            // Noah's Ark: at most three entries written identically after the last marker.
+            if ((signatureCounts.get(signature) || 0) >= 3){
+                var same = [];
+                for (var at = formatting.length - 1; at >= 0 && !formatting[at].marker; at--){
+                    if (formatting[at].signature === signature){
+                        same.push(formatting[at]);
+                    }
+                }
+                if (same.length >= 3){
+                    removeEntry(same[same.length - 1]);
+                }
+            }
+            var entry = {family: family, element: element, signature: signature};
+            family.entry = entry;
+            formatting.push(entry);
+            signatureCounts.set(signature, (signatureCounts.get(signature) || 0) + 1);
+        }
+        function uncount(entry){
+            signatureCounts.set(entry.signature, signatureCounts.get(entry.signature) - 1);
+        }
 
+        // The adoption agency algorithm for an end tag (or an a start tag) named `name`.
+        // Returns false if the end tag is to be handled as "any other end tag".
+        function adoptionAgency(name){
+            var top = current();
+            if (top && top.namespace === Namespace.html && top.name === name &&
+                    !top.family.entry){
+                pop();
+                return true;
+            }
+            for (var outer = 0; outer < 8; outer++){
+                var entry = lastFormattingEntry(name);
+                if (!entry){
+                    return false;
+                }
+                var element = entry.element;
+                if (!element.onStack){
+                    removeEntry(entry);
+                    return true;
+                }
+                if (element.index < lastOf(indexes.scope)){
+                    return true;
+                }
+                var furthest = null;
+                for (var at = element.index + 1; at < stack.length; at++){
+                    var candidate = stack[at];
+                    if (candidate.namespace === Namespace.html ?
+                            SPECIAL_ELEMENT_NAMES.has(candidate.name) : candidate.holdsHTML){
+                        furthest = candidate;
+                        break;
+                    }
+                }
+                if (!furthest){
+                    // Pop to the element; then it leaves the list.
+                    var family = entry.family;
+                    family.entry = null;
+                    formatting.splice(formatting.lastIndexOf(entry), 1);
+                    uncount(entry);
+                    popTo(element.index);
+                    maybeEnd(family);
+                    return true;
+                }
+                var bookmark = formatting.indexOf(entry);
+                var node = furthest;
+                var lastNode = furthest;
+                var nodeIndex = furthest.index;
+                for (var inner = 1; ; inner++){
+                    nodeIndex--;
+                    node = stack[nodeIndex];
+                    if (node === element){
+                        break;
+                    }
+                    var nodeEntry = node.family.entry && node.family.entry.element === node ?
+                        node.family.entry : null;
+                    if (inner > 3 && nodeEntry){
+                        removeEntry(nodeEntry);
+                        nodeEntry = null;
+                    }
+                    if (!nodeEntry){
+                        removeFromStack(node);
+                        continue;
+                    }
+                    // A copy takes the node's place in the list and on the stack.
+                    var copy = {name: node.name, namespace: node.namespace,
+                        holdsHTML: node.holdsHTML, family: node.family, index: nodeIndex,
+                        onStack: true};
+                    stack[nodeIndex] = copy;
+                    node.onStack = false;
+                    nodeEntry.element = copy;
+                    if (lastNode === furthest){
+                        bookmark = formatting.indexOf(nodeEntry) + 1;
+                    }
+                    lastNode = copy;
+                }
+                // A copy of the formatting element goes inside the furthest block, with the
+                // furthest block's content.
+                var newElement = {name: element.name, namespace: element.namespace,
+                    holdsHTML: element.holdsHTML, family: element.family, index: 0,
+                    onStack: true};
+                var entryIndex = formatting.indexOf(entry);
+                var newEntry = {family: entry.family, element: newElement,
+                    signature: entry.signature};
+                formatting.splice(bookmark, 0, newEntry);
+                if (bookmark <= entryIndex){
+                    entryIndex++;
+                }
+                formatting.splice(entryIndex, 1);
+                entry.family.entry = newEntry;
+                stack.splice(furthest.index + 1, 0, newElement);
+                element.family.members++;
+                stack.splice(stack.indexOf(element), 1);
+                element.onStack = false;
+                element.family.members--;
+                rebuildIndexes();
+            }
+            return true;
+        }
+        function anyOtherEndTag(name){
+            var at = lastHTML(name);
+            if (at !== -1 && at >= lastOf(indexes.special)){
+                generateImpliedEndTags(name);
+                popTo(at);
+            }
+        }
+        function inSelectMode(){
+            var at = lastHTML('select');
+            return at !== -1 && at === lastOf(indexes.notOption);
+        }
+
+        // Where in a document the parser is: 'initial' (before the head), 'inHead', 'afterHead'
+        // or 'body'. A fragment is in 'body' from the start.
+        var phase = isDocument ? 'initial' : 'body';
+        var headElement = null;
+        // Whether the token being read goes into the head.
+        var tokenInHead = false;
+        function leaveHead(){
+            if (headElement && headElement.onStack){
+                popTo(headElement.index);
+            }
+            phase = 'body';
+        }
+        // Moves the phase on for a token in HTML content; returns true if the token is head
+        // content handled here.
+        function headPhase(name, isStartTag, isWhitespace){
+            if (phase === 'body'){
+                return false;
+            }
+            if (isWhitespace){
+                tokenInHead = phase !== 'afterHead';
+                return true;
+            }
+            if (isStartTag && phase === 'initial' && name === 'html'){
+                return false;
+            }
+            if (isStartTag && (phase === 'initial' || phase === 'inHead') && name === HEAD_TAG_NAME &&
+                    !headElement){
+                return false;
+            }
+            if (isStartTag && HEAD_CONTENT_NAMES.has(name)){
+                if (phase === 'initial'){
+                    phase = 'inHead';
+                }
+                tokenInHead = true;
+                return false;
+            }
+            if (!isStartTag && name === HEAD_TAG_NAME && phase === 'inHead'){
+                return false;
+            }
+            if (isStartTag && phase === 'afterHead' && name === 'body'){
+                return false;
+            }
+            leaveHead();
+            return false;
+        }
+
+        // Handles a start tag in HTML content; `whole` for a token that is a whole element.
+        // Returns the TagRole of a tag token.
+        function htmlStartTag(name, position, token, whole){
+            if (currentIs(COLGROUP_NAME) && name !== 'col' && name !== 'template'){
+                pop();
+            }
+            if (inSelectMode()){
+                return selectStartTag(name, position, token, whole);
+            }
+            if (TABLE_PART_NAMES.has(name)){
+                return tablePartStartTag(name, position, whole);
+            }
+            if (name === 'html'){
+                if (!stack.length){
+                    push(createFamily(name, position, Namespace.html), Namespace.html, true);
+                    return TagRole.start;
+                }
+                return TagRole.start;
+            }
+            if (name === HEAD_TAG_NAME){
+                if (!whole && !headElement && phase !== 'body'){
+                    headElement = push(createFamily(name, position, Namespace.html),
+                        Namespace.html, true);
+                    phase = 'inHead';
+                    tokenInHead = true;
+                    return TagRole.start;
+                }
+                if (whole && phase !== 'body'){
+                    phase = 'afterHead';
+                }
+                return whole ? null : TagRole.start;
+            }
+            if (name === 'body'){
+                // The first body start tag makes the body unless body content already made
+                // one; a later one only adds attributes.
+                var opensBody = phase !== 'body' && lastHTML('body') === -1;
+                phase = 'body';
+                if (whole){
+                    return null;
+                }
+                if (opensBody){
+                    push(createFamily(name, position, Namespace.html), Namespace.html, true);
+                }
+                return TagRole.start;
+            }
+            if (name === 'frameset' || name === 'frame'){
+                return whole ? null : (name === 'frame' ? TagRole.complete : TagRole.start);
+            }
+            if (P_CLOSING_START_TAG_NAMES.has(name)){
+                if (name === 'li' || name === 'dd' || name === 'dt'){
+                    var targets = name === 'li' ? ['li'] : ['dd', 'dt'];
+                    var target = Math.max.apply(null, targets.map(lastHTML));
+                    if (target !== -1 && target >= lastOf(indexes.liStop)){
+                        generateImpliedEndTags(stack[target].name);
+                        popTo(target);
+                    }
+                }
+                closeP();
+                if (HEADING_NAMES.has(name)){
+                    var top = current();
+                    if (top && top.namespace === Namespace.html && HEADING_NAMES.has(top.name)){
+                        pop();
+                    }
+                }
+            } else if (name === 'button' && inScope('button', indexes.scope)){
+                generateImpliedEndTags(null);
+                popTo(lastHTML('button'));
+            } else if (name === 'a' && !whole){
+                var existing = lastFormattingEntry('a');
+                if (existing){
+                    adoptionAgency('a');
+                    if (existing.family.entry === existing){
+                        removeEntry(existing);
+                    }
+                    if (existing.element.onStack){
+                        removeFromStack(existing.element);
+                    }
+                }
+            } else if (name === 'nobr' && !whole && inScope('nobr', indexes.scope)){
+                reconstruct();
+                adoptionAgency('nobr');
+            } else if ((name === 'option' || name === 'optgroup') && currentIs('option')){
+                pop();
+            } else if (name === 'rb' || name === 'rtc' || name === 'rp' || name === 'rt'){
+                if (inScope('ruby', indexes.scope)){
+                    generateImpliedEndTags(name === 'rp' || name === 'rt' ? 'rtc' : null);
+                }
+            }
+            if (name === 'xmp' || !NON_RECONSTRUCTING_START_TAG_NAMES.has(name)){
+                reconstruct();
+            }
+            if (whole){
+                return null;
+            }
+            if (VOID_ELEMENT_NAMES.has(name) || name === 'image'){
+                return TagRole.complete;
+            }
+            var family = createFamily(name, position, Namespace.html);
+            var element = push(family, Namespace.html, true);
+            if (FORMATTING_ELEMENT_NAMES.has(name)){
+                pushFormatting(family, element, token.string.trim());
+            } else if (MARKER_ELEMENT_NAMES.has(name)){
+                formatting.push(MARKER);
+            }
+            return TagRole.start;
+        }
+        function selectStartTag(name, position, token, whole){
+            if (name === 'option' || name === 'optgroup' || name === 'hr'){
+                if (currentIs('option')){
+                    pop();
+                }
+                if (name !== 'option' && currentIs('optgroup')){
+                    pop();
+                }
+                if (name === 'hr'){
+                    return whole ? null : TagRole.complete;
+                }
+                if (whole){
+                    return null;
+                }
+                push(createFamily(name, position, Namespace.html), Namespace.html, true);
+                return TagRole.start;
+            }
+            if (name === 'select' || name === 'input' || name === 'keygen' ||
+                    name === 'textarea'){
+                popTo(lastHTML('select'));
+                if (name === 'select'){
+                    return whole ? null : TagRole.start;
+                }
+                return htmlStartTag(name, position, token, whole);
+            }
+            if (name === 'script' || name === 'template' || name === 'style'){
+                if (whole){
+                    return null;
+                }
+                push(createFamily(name, position, Namespace.html), Namespace.html, true);
+                if (name === 'template'){
+                    formatting.push(MARKER);
+                }
+                return TagRole.start;
+            }
+            // Ignored.
+            return whole ? null : (VOID_ELEMENT_NAMES.has(name) ? TagRole.complete :
+                TagRole.start);
+        }
+        function tablePartStartTag(name, position, whole){
+            var table = lastHTML('table');
+            if (table === -1 || table < lastOf(indexes.table)){
+                // Outside a table the parser ignores it.
+                return whole ? null : (name === 'col' ? TagRole.complete : TagRole.start);
+            }
+            var keep = table;
+            var section = Math.max(table, lastHTML('tbody'), lastHTML('thead'),
+                lastHTML('tfoot'));
+            if (name === 'td' || name === 'th'){
+                keep = Math.max(section, lastHTML('tr'));
+            } else if (name === 'tr'){
+                keep = section;
+            } else if (name === 'col' && currentIs(COLGROUP_NAME)){
+                keep = stack.length - 1;
+            }
+            popTo(keep + 1);
+            if (whole){
+                return null;
+            }
+            if (name === 'col'){
+                return TagRole.complete;
+            }
+            push(createFamily(name, position, Namespace.html), Namespace.html, true);
+            if (MARKER_ELEMENT_NAMES.has(name)){
+                formatting.push(MARKER);
+            }
+            return TagRole.start;
+        }
+
+        // Handles an end tag in HTML content.
+        function htmlEndTag(name){
+            if (inSelectMode() && name !== 'template'){
+                if (name === 'select'){
+                    popTo(lastHTML('select'));
+                } else if (name === 'option'){
+                    if (currentIs('option')){
+                        pop();
+                    }
+                } else if (name === 'optgroup'){
+                    if (currentIs('option') && stack.length > 1 &&
+                            stack[stack.length - 2].name === 'optgroup'){
+                        pop();
+                    }
+                    if (currentIs('optgroup')){
+                        pop();
+                    }
+                }
+                return;
+            }
+            if (name === HEAD_TAG_NAME){
+                if (currentIs(HEAD_TAG_NAME)){
+                    pop();
+                    phase = 'afterHead';
+                }
+                return;
+            }
+            if (name === 'body' || name === 'html' || name === 'template'){
+                var at = lastHTML(name);
+                if (at !== -1){
+                    popTo(at);
+                }
+                return;
+            }
+            if (BLOCK_END_TAG_NAMES.has(name)){
+                if (inScope(name, indexes.scope)){
+                    generateImpliedEndTags(null);
+                    popTo(lastHTML(name));
+                }
+                return;
+            }
+            if (name === 'p'){
+                // A </p> with no open p makes an empty p: see the caller.
+                if (!inScope('p', indexes.button)){
+                    return;
+                }
+                generateImpliedEndTags('p');
+                popTo(lastHTML('p'));
+                return;
+            }
+            if (name === 'li'){
+                if (inScope('li', indexes.listItem)){
+                    generateImpliedEndTags('li');
+                    popTo(lastHTML('li'));
+                }
+                return;
+            }
+            if (name === 'dd' || name === 'dt'){
+                if (inScope(name, indexes.scope)){
+                    generateImpliedEndTags(name);
+                    popTo(lastHTML(name));
+                }
+                return;
+            }
+            if (HEADING_NAMES.has(name)){
+                var heading = -1;
+                HEADING_NAMES.forEach(function(headingName){
+                    if (inScope(headingName, indexes.scope)){
+                        heading = Math.max(heading, lastHTML(headingName));
+                    }
+                });
+                if (heading !== -1){
+                    generateImpliedEndTags(null);
+                    popTo(heading);
+                }
+                return;
+            }
+            if (FORMATTING_ELEMENT_NAMES.has(name)){
+                if (!adoptionAgency(name)){
+                    anyOtherEndTag(name);
+                }
+                return;
+            }
+            if (TABLE_PART_NAMES.has(name) || name === 'table'){
+                if (name === COLGROUP_NAME){
+                    if (currentIs(COLGROUP_NAME)){
+                        pop();
+                    }
+                    return;
+                }
+                if (name === 'col'){
+                    return;
+                }
+                var cell = name === 'td' || name === 'th';
+                if (inScope(name, indexes.table)){
+                    if (cell || name === 'caption'){
+                        generateImpliedEndTags(null);
+                    }
+                    popTo(lastHTML(name));
+                }
+                return;
+            }
+            anyOtherEndTag(name);
+        }
+        function endTag(name){
+            var top = current();
+            if (top && top.namespace !== Namespace.html){
+                // Foreign content: the innermost foreign element of this name above every HTML
+                // element ends; otherwise the HTML rules apply.
+                var foreign = lastOf(indexes.foreign.get(name));
+                if (foreign !== -1 && foreign > lastOf(indexes.htmlElements)){
+                    popTo(foreign);
+                    return;
+                }
+            }
+            htmlEndTag(name);
+        }
+
+        // Pairs or records the ends found while reading the token at `position`.
+        var pendingImplied = [];
+        // Whether an end tag of name `tagName` is the written end of an element `name`: its
+        // own, or one of the group the parser ends with it (`</h2>` ends an open h1, `</td>`
+        // an open th). Pairing it with the element it ends keeps it from being emitted after
+        // an implied end tag written out for that element, where it would end another one.
+        function endsElementNamed(tagName, name){
+            return tagName === name || (HEADING_NAMES.has(tagName) && HEADING_NAMES.has(name)) ||
+                ((tagName === 'td' || tagName === 'th') && (name === 'td' || name === 'th'));
+        }
+        function settle(position, endTagName){
+            var explicit = null;
+            // An index, not shift(): thousands of implied ends can wait before the end.
+            var nextPending = 0;
+            if (endTagName !== null){
+                for (var at = ended.length - 1; at >= 0; at--){
+                    if (ended[at].name === endTagName){
+                        explicit = ended[at];
+                        break;
+                    }
+                }
+                for (at = ended.length - 1; at >= 0 && !explicit; at--){
+                    if (endsElementNamed(endTagName, ended[at].name)){
+                        explicit = ended[at];
+                    }
+                }
+            }
+            ended.forEach(function(family){
+                if (family === explicit){
+                    partners[family.position] = position;
+                    partners[position] = family.position;
+                    return;
+                }
+                if (nextPending < pendingImplied.length &&
+                        tokens[pendingImplied[nextPending]].key === '</' + family.name + '>'){
+                    var implied = pendingImplied[nextPending++];
+                    partners[family.position] = implied;
+                    partners[implied] = family.position;
+                    return;
+                }
+                impliedEnds.push({position: position, name: family.name});
+            });
+            ended = [];
+            pendingImplied = [];
+        }
+
+        var last = tokens[tokens.length - 1];
+        var endOfTokens = last && last.unterminated ? tokens.length - 1 : tokens.length;
         for (var index = 0; index < tokens.length; index++){
             partners.push(-1);
             roles.push(null);
+            inHead.push(false);
+            selectContainers.push(-1);
             var token = tokens[index];
-            // A raw text element the input ends inside is a whole element (see
-            // createClosedByEndOfInputToken), even when its string is a start tag alone.
-            var tag = token.implied ? {isEndTag: true, name: token.key.slice(2, -1)} :
-                token.closedByEndOfInput ? null : readTag(token.string);
-            if (!tag){
+            var lastEntry = formatting[formatting.length - 1];
+            reconstructionPending.push(!!lastEntry && !lastEntry.marker &&
+                !lastEntry.element.onStack);
+            var contentTop = current();
+            contentNamespaces.push(!contentTop || contentTop.holdsHTML ? Namespace.html :
+                contentTop.namespace);
+            if (token.implied){
+                roles[index] = TagRole.end;
+                pendingImplied.push(index);
                 continue;
             }
-            if (!tag.isEndTag){
-                startTagEnds(tag.name, index);
-                var namespace = namespaceOfStartTag(open.length ? open[open.length - 1] : null,
-                    tag.name);
-                if (VOID_ELEMENT_NAMES.has(tag.name) ||
-                        (tag.selfClosing && namespace !== Namespace.html)){
-                    roles[index] = TagRole.complete;
+            if (index === endOfTokens){
+                break;
+            }
+            tokenInHead = false;
+            var selectMode = inSelectMode();
+            var selectContainer = selectMode ? current().family.position : -1;
+            var top = current();
+            var inHTMLContent = !top || top.holdsHTML;
+            var endTagName = null;
+            // Text keys never start with '<' (see below): most tokens skip the tag scans.
+            var isMarkup = token.key[0] === '<';
+            var tag = !isMarkup || token.closedByEndOfInput ? null : readTag(token.string);
+            var wholeName = tag || !isMarkup ? null : leadingStartTagName(token.string);
+            var keepsSelectContext = false;
+            if (tag && !tag.isEndTag){
+                var namespace = namespaceOfStartTag(top, tag.name);
+                if (namespace !== Namespace.html){
+                    if (inHTMLContent){
+                        headPhase(tag.name, true, false);
+                        reconstruct();
+                    }
+                    if (tag.selfClosing){
+                        roles[index] = TagRole.complete;
+                    } else {
+                        roles[index] = TagRole.start;
+                        var leading = token.string.length - token.string.trimStart().length;
+                        push(createFamily(tag.name, index, namespace), namespace,
+                            elementHoldsHTML(namespace, tag.name, token.string, leading));
+                    }
                 } else {
-                    roles[index] = TagRole.start;
-                    var leading = token.string.length - token.string.trimStart().length;
-                    push(tag.name, index, namespace,
-                        elementHoldsHTML(namespace, tag.name, token.string, leading));
+                    headPhase(tag.name, true, false);
+                    roles[index] = htmlStartTag(tag.name, index, token, false);
+                    keepsSelectContext = tag.name === 'option' || tag.name === 'optgroup' ||
+                        tag.name === 'select';
                 }
-                continue;
+            } else if (tag){
+                roles[index] = TagRole.end;
+                endTagName = tag.name;
+                var beforeBody = phase !== 'body' && tag.name !== 'br' && tag.name !== 'body' &&
+                    tag.name !== 'html' && (tag.name !== HEAD_TAG_NAME || phase !== 'inHead');
+                if (beforeBody){
+                    // Before the body the parser ignores end tags but these.
+                    endTagName = null;
+                } else if (!top || top.namespace === Namespace.html){
+                    headPhase(tag.name, false, false);
+                }
+                if (beforeBody){
+                    // Ignored (partner -1).
+                } else if (tag.name === 'br' && (!top || top.namespace === Namespace.html)){
+                    // `</br>` is a br element.
+                    roles[index] = htmlStartTag('br', index, token, false);
+                    endTagName = null;
+                } else if (tag.name === 'p' && (!top || top.namespace === Namespace.html) &&
+                        !inSelectMode() && !inScope('p', indexes.button)){
+                    // A </p> with no open p makes an empty p element.
+                    closeP();
+                    roles[index] = TagRole.complete;
+                    endTagName = null;
+                } else {
+                    endTag(tag.name);
+                }
+                keepsSelectContext = tag.name === 'option' || tag.name === 'optgroup' ||
+                    tag.name === 'select';
+            } else if (wholeName !== null){
+                keepsSelectContext = wholeName === 'option' || wholeName === 'optgroup';
+                if (inHTMLContent && namespaceOfStartTag(top, wholeName) === Namespace.html){
+                    headPhase(wholeName, true, false);
+                    htmlStartTag(wholeName, index, token, true);
+                } else if (inHTMLContent){
+                    headPhase(wholeName, true, false);
+                    reconstruct();
+                }
+            } else if (token.key[0] !== '<' || token.string.startsWith('<![CDATA[')){
+                // Text: a text key is canonical text, '<' escaped, so it never starts with '<'.
+                var isWhitespace = isWhitespaceKey(token.key);
+                if (inHTMLContent){
+                    if (!headPhase(null, false, isWhitespace) && !selectMode){
+                        var tableContext = top && top.namespace === Namespace.html &&
+                            TABLE_CONTEXT_NAMES.has(top.name);
+                        if (!(tableContext && isWhitespace)){
+                            reconstruct();
+                        }
+                    }
+                }
+                if (selectMode && isCollapsibleWhitespace(token)){
+                    selectContainer = -1;
+                }
             }
-            roles[index] = TagRole.end;
-            var indexes = openIndexesByName.get(tag.name);
-            if (!indexes || !indexes.length){
-                continue;
+            inHead[index] = tokenInHead;
+            if (selectMode && !keepsSelectContext){
+                selectContainers[index] = selectContainer;
             }
-            endDownTo(indexes[indexes.length - 1] + 1, index);
-            var element = pop();
-            partners[element.position] = index;
-            partners[index] = element.position;
+            settle(index, endTagName);
         }
-        var last = tokens[tokens.length - 1];
-        endDownTo(0, last && last.unterminated ? tokens.length - 1 : tokens.length);
-        return {partners: partners, roles: roles, impliedEnds: impliedEnds};
+        // The end of the input empties the formatting list and ends every open element. The
+        // list first, so that an element still open ends where it is popped, innermost first.
+        while (formatting.length){
+            var entry = formatting.pop();
+            if (!entry.marker){
+                entry.family.entry = null;
+                maybeEnd(entry.family);
+            }
+        }
+        while (stack.length){
+            pop();
+        }
+        settle(endOfTokens, null);
+        return {partners: partners, roles: roles, impliedEnds: impliedEnds, inHead: inHead,
+            selectContainers: selectContainers, contentNamespaces: contentNamespaces,
+            reconstructionPending: reconstructionPending};
     }
+
+    /**
+     * The element whose end tag is implied by every start tag but col and template.
+     */
+    var COLGROUP_NAME = 'colgroup';
 
     /**
      * Creates the token of an end tag that HTML implies where the document leaves it out (see
@@ -1266,7 +2087,8 @@
     /**
      * Creates the token of a whitespace run inside pre or listing, where whitespace shows as
      * written: its key is its exact text (references decoded, comments left out, a CR LF pair
-     * or a lone CR read as the LF HTML makes of it), so that a changed indentation or a removed
+     * or a lone CR read as the LF HTML makes of it, a non-breaking space as a space, 9B.9), so
+     * that a changed indentation or a removed
      * blank line is a change, and it is marked preformatted, so that rendering marks a change
      * of whitespace alone (see renderChange).
      *
@@ -1277,7 +2099,8 @@
     function createPreformattedWhitespaceToken(string){
         return {
             string: string,
-            key: textWithoutComments(string).replace(/\r\n?/g, '\n'),
+            key: withSpacesForNonBreakingSpaces(textWithoutComments(string))
+                .replace(/\r\n?/g, '\n'),
             preformatted: true
         };
     }
@@ -1871,7 +2694,7 @@
             var end = tag.end;
             if (inHTMLContent && PREFORMATTED_TAG_NAMES.has(name)){
                 preformattedDepth++;
-                end += leadingNewlineLength(html, end);
+                end += droppedNewlineLength(html, end);
             }
             tokens.push(createToken(html.slice(start, end)));
             return end;
@@ -1892,6 +2715,27 @@
             return 2;
         }
         return text[index] === '\n' || text[index] === '\r' ? 1 : 0;
+    }
+
+    /**
+     * The length of the newline the tree builder drops right after a pre or listing start tag:
+     * a literal one (see leadingNewlineLength) or a character reference for LF (`&#10;`,
+     * `&#x0A;`, `&NewLine;`). The tree builder sees only character tokens, and a reference makes
+     * the same LF token as a literal newline, so `<pre>&#10;x` shows no leading newline either;
+     * keeping the reference as content showed it as a change against `<pre>x`. A reference for
+     * CR makes a CR token, which is not dropped.
+     *
+     * @param {string} html The document.
+     * @param {number} index The index after the start tag.
+     *
+     * @return {number} The length of the dropped newline, or 0.
+     */
+    function droppedNewlineLength(html, index){
+        if (html[index] !== '&'){
+            return leadingNewlineLength(html, index);
+        }
+        var length = characterReferenceLength(html, index);
+        return length && entities.decodeHTML(html.substr(index, length)) === '\n' ? length : 0;
     }
 
     /**
@@ -2061,16 +2905,31 @@
 
     /**
      * Collapses each run of HTML whitespace (space, tab, line feed, form feed, carriage return)
-     * to one space, so that keys ignore how content is wrapped. Only these collapse when shown;
-     * a non-breaking space or another Unicode space keeps its width and stops line breaks, so
-     * it stays in the key: `A B` and `A&nbsp;B` are different text.
+     * and non-breaking spaces to one space, so that keys ignore how content is wrapped.
+     * Decision (Andrew, 2026-12-11, 9B.9): a non-breaking space compares equal to a space
+     * everywhere. Editors swap the two freely (`Kids Category` → `Kids&nbsp;Category`), and a
+     * swap alone must not count as a new version or show a marker. Other Unicode spaces stay in
+     * the key.
      *
      * @param {string} text The text to collapse.
      *
      * @return {string} The collapsed text.
      */
     function collapseWhitespace(text){
-        return text.replace(/[ \t\n\f\r]+/g, ' ');
+        return text.replace(/[ \t\n\f\r\u00A0]+/g, ' ');
+    }
+
+    /**
+     * Writes each non-breaking space as a space, for keys of text whose whitespace counts (pre,
+     * listing, textarea, xmp): there a space and a non-breaking space still compare equal (see
+     * collapseWhitespace), but runs are not collapsed.
+     *
+     * @param {string} text Decoded text.
+     *
+     * @return {string} The text with U+00A0 replaced by U+0020.
+     */
+    function withSpacesForNonBreakingSpaces(text){
+        return text.replace(/\u00A0/g, ' ');
     }
 
     /**
@@ -2107,7 +2966,11 @@
             var tag = scanTag(token, 0, null);
             return (tag.isEndTag ? '</' : '<') + tag.name + '>';
         }
-        // Other markup (doctype, bogus comments): by the word after '<!', '<?' or '</'.
+        // A doctype by its whole text: a changed doctype changes the document's mode.
+        if (isDoctype(token)){
+            return asciiLowerCase(collapseWhitespace(token));
+        }
+        // Other markup (bogus comments): by the word after '<!', '<?' or '</'.
         if (token[0] === '<' && /[\/!?]/.test(token.charAt(1))){
             var markupName = /^<([^\s>]+)[\s>]/.exec(token);
             if (markupName){
@@ -2149,11 +3012,10 @@
             };
         }
         var address;
+        if (RESOURCE_ATTRIBUTE_NAMES.hasOwnProperty(startTag.name) && startTag.name !== 'video'){
+            return resourceKey(startTag, content, contentContext);
+        }
         switch (startTag.name){
-        case 'img':
-            // An image is its address.
-            address = attributeValue(startTag, 'src');
-            return address === null ? null : '<img src=' + JSON.stringify(address) + '>';
         case 'a':
             if (content !== null){
                 return linkKey(startTag, content, contentContext);
@@ -2162,13 +3024,14 @@
             address = attributeValue(startTag, 'href');
             return address === null ? null : '<a href=' + JSON.stringify(address) + '></a>';
         case 'object':
+            // Always this structured key: an object without data was keyed by its written
+            // markup, and `<object src="x">T</object>` matched the key `<object src="x">`
+            // that `<object data="x">` was given (9B.7). The fallback content counts: it is
+            // what shows when the object cannot.
             address = attributeValue(startTag, 'data');
-            if (address !== null){
-                // The fallback content counts: it is what shows when the object cannot.
-                return '<object src=' + JSON.stringify(address) + '>' +
-                    (content === null ? '' : contentKey(content, contentContext)) + '</object>';
-            }
-            break;
+            return '<object' + (address === null ? '' : ' data=' + JSON.stringify(address)) +
+                '>' + (content === null ? '' : contentKey(content, contentContext) +
+                '</object>');
         case 'iframe':
             if (content !== null){
                 return iframeKey(startTag, content);
@@ -2178,9 +3041,14 @@
                 return '<iframe src=' + JSON.stringify(address) + '></iframe>';
             }
             break;
+        case 'video':
+            if (content === null){
+                return resourceKey(startTag, null, null);
+            }
+            // A whole (atomic) video: see svg.
+            // falls through
         case 'svg':
         case 'math':
-        case 'video':
             // The entire token is compared except the data-uuid, which differs on every render.
             var uuid = findAttribute(startTag, 'data-uuid');
             return uuid ? token.slice(0, uuid.removalStart) + token.slice(uuid.end) : token;
@@ -2197,6 +3065,46 @@
             return startTagText + rawTextKey(startTag.name, content) + endTagText;
         }
         return startTagText + contentKey(content, contentContext) + endTagText;
+    }
+
+    /**
+     * The attributes that decide what an element shows or plays (9B.7): a changed one is a
+     * changed element, although keys ignore other attributes. A video's poster is the frame it
+     * shows before playing; an input's value is the text it shows.
+     */
+    var RESOURCE_ATTRIBUTE_NAMES = {
+        img: ['src', 'srcset'],
+        embed: ['src'],
+        audio: ['src'],
+        video: ['src', 'poster'],
+        source: ['src', 'srcset'],
+        input: ['value']
+    };
+
+    /**
+     * The key of an element by its RESOURCE_ATTRIBUTE_NAMES (each by presence and value) and,
+     * for a whole element, its content.
+     *
+     * @param {Object} startTag The element's start tag from parseStartTag.
+     * @param {string|null} content Its content if the token is a whole element, else null.
+     * @param {Object|null} contentContext How to read the content, see contentKey.
+     *
+     * @return {string|null} The key, or null for a start tag with none of the attributes (it
+     *    is compared by its name).
+     */
+    function resourceKey(startTag, content, contentContext){
+        var attributes = '';
+        RESOURCE_ATTRIBUTE_NAMES[startTag.name].forEach(function(name){
+            var value = attributeValue(startTag, name);
+            if (value !== null){
+                attributes += ' ' + name + '=' + JSON.stringify(value);
+            }
+        });
+        if (content === null){
+            return attributes === '' ? null : '<' + startTag.name + attributes + '>';
+        }
+        return '<' + startTag.name + attributes + '>' + contentKey(content, contentContext) +
+            '</' + startTag.name + '>';
     }
 
     /**
@@ -2255,6 +3163,11 @@
     var ESCAPABLE_RAW_TEXT_TAG_NAMES = new Set(['textarea', 'title']);
 
     /**
+     * The whitespace-sensitive raw text elements whose text is shown as text (not source code).
+     */
+    var SHOWN_RAW_TEXT_TAG_NAMES = new Set(['textarea', 'xmp']);
+
+    /**
      * Removes the one newline HTML drops right after the start tag of a textarea, pre or
      * listing, so that `<textarea>\nA</textarea>` and `<textarea>A</textarea>` compare equal.
      *
@@ -2281,7 +3194,12 @@
         if (name === 'textarea'){
             text = withoutLeadingNewline(text);
         }
-        return WHITESPACE_SENSITIVE_RAW_TEXT_TAG_NAMES.has(name) ? text : collapseWhitespace(text);
+        if (!WHITESPACE_SENSITIVE_RAW_TEXT_TAG_NAMES.has(name)){
+            return collapseWhitespace(text);
+        }
+        // Shown text (a textarea's value, xmp) compares a non-breaking space equal to a space
+        // (9B.9); script and style source stays exact: there the two are different characters.
+        return SHOWN_RAW_TEXT_TAG_NAMES.has(name) ? withSpacesForNonBreakingSpaces(text) : text;
     }
 
     /**
@@ -2318,8 +3236,8 @@
             var text = textPieces.join('');
             textPieces = [];
             if (preformattedDepth > 0){
-                parts.push((dropsNewline ? withoutLeadingNewline(text) : text)
-                    .replace(/\r\n?/g, '\n'));
+                parts.push(withSpacesForNonBreakingSpaces(
+                    dropsNewline ? withoutLeadingNewline(text) : text).replace(/\r\n?/g, '\n'));
             } else {
                 parts.push(collapseWhitespace(text));
             }
@@ -3309,6 +4227,9 @@
      *
      * @param {Array.<string>} beforeTokens The before list of tokens.
      * @param {Array.<string>} afterTokens The after list of tokens.
+     * @param {Object} [structures] {before, after}: the documents' structures from
+     *      readStructure, when the caller has them (diff reads them once for balancing and
+     *      rendering).
      *
      * @return {Array.<Object>} The list of operations to transform the before list of
      *      tokens into the after list of tokens, where each operation has the following
@@ -3319,7 +4240,7 @@
      *      - {number} startInAfter The beginning of the range in the list of after tokens.
      *      - {number} endInAfter The end of the range in the list of after tokens.
      */
-    function calculateOperations(beforeTokens, afterTokens){
+    function calculateOperations(beforeTokens, afterTokens, structures){
         if (!beforeTokens) throw new Error('Missing beforeTokens');
         if (!afterTokens) throw new Error('Missing afterTokens');
 
@@ -3394,7 +4315,7 @@
                 lastOp = op;
             }
         }
-        return balanceOperations(beforeTokens, afterTokens, postProcessed);
+        return balanceOperations(beforeTokens, afterTokens, postProcessed, structures);
     }
 
     /**
@@ -3571,12 +4492,19 @@
      * @param {Array.<Object>} afterTokens The after list of tokens.
      * @param {Array.<Object>} operations The operations, see calculateOperations; they must cover
      *      both token lists in order.
+     * @param {Object} [structures] {before, after} from readStructure, see calculateOperations.
      *
      * @return {Array.<Object>} The operations, with every change balanced on both sides.
      */
-    function balanceOperations(beforeTokens, afterTokens, operations){
-        var beforePartners = readStructure(beforeTokens).partners;
-        var afterPartners = readStructure(afterTokens).partners;
+    function balanceOperations(beforeTokens, afterTokens, operations, structures){
+        var beforeStructure = structures ? structures.before : readStructure(beforeTokens);
+        var afterStructure = structures ? structures.after : readStructure(afterTokens);
+        var beforePartners = beforeStructure.partners;
+        var afterPartners = afterStructure.partners;
+        // Inside a select a change must hold the whole option, option group or select (see
+        // readStructure): the parser ignores <ins> and <del> there.
+        var beforeContainers = beforeStructure.selectContainers;
+        var afterContainers = afterStructure.selectContainers;
         operations = slideToBalancedPositions(operations, beforeTokens, afterTokens,
             beforePartners, afterPartners);
 
@@ -3653,20 +4581,31 @@
         var items = [];
         // The partner positions the change being widened needs.
         var needed;
+        function need(partners, position, isBefore){
+            var partner = partners[position];
+            if (partner === -1){
+                return;
+            }
+            if (isBefore){
+                needed.minBefore = Math.min(needed.minBefore, partner, position);
+                needed.maxBefore = Math.max(needed.maxBefore, partner, position);
+            } else {
+                needed.minAfter = Math.min(needed.minAfter, partner, position);
+                needed.maxAfter = Math.max(needed.maxAfter, partner, position);
+            }
+        }
         function scan(beforeStart, beforeEnd, afterStart, afterEnd){
-            var position, partner;
+            var position;
             for (position = beforeStart; position < beforeEnd; position++){
-                partner = beforePartners[position];
-                if (partner !== -1){
-                    needed.minBefore = Math.min(needed.minBefore, partner);
-                    needed.maxBefore = Math.max(needed.maxBefore, partner);
+                need(beforePartners, position, true);
+                if (beforeContainers[position] !== -1){
+                    need(beforePartners, beforeContainers[position], true);
                 }
             }
             for (position = afterStart; position < afterEnd; position++){
-                partner = afterPartners[position];
-                if (partner !== -1){
-                    needed.minAfter = Math.min(needed.minAfter, partner);
-                    needed.maxAfter = Math.max(needed.maxAfter, partner);
+                need(afterPartners, position, false);
+                if (afterContainers[position] !== -1){
+                    need(afterPartners, afterContainers[position], false);
                 }
             }
         }
@@ -3774,8 +4713,9 @@
     var DIFF_NODE_ATTRIBUTE = 'data-diff-node';
 
     /**
-     * The name an `id` attribute takes in an element emitted as deleted, so that the output has
-     * no duplicate ids when the new document has an element with the same id. Reserved.
+     * The name an `id` attribute takes in deleted content, so that the output has no duplicate
+     * ids when the new document has an element with the same id (see renamedDeletedAttributes).
+     * Reserved, with every name beginning with DELETED_ATTRIBUTE_PREFIX.
      */
     var DELETED_ID_ATTRIBUTE = 'data-diff-deleted-id';
 
@@ -3794,6 +4734,55 @@
      * so it is emitted inside an inert <template> (see renderChange).
      */
     var ACTIVE_TAG_NAMES = new Set(['style', 'link', 'script', 'meta', 'base']);
+
+    /**
+     * The svg elements that act on the page: an svg style sheet styles the whole document, an
+     * svg script runs.
+     */
+    var SVG_ACTIVE_TAG_NAMES = new Set(['style', 'script']);
+
+    /**
+     * Embedded content that loads and runs on its own: a deleted iframe kept its browsing
+     * context (and its srcdoc's scripts), a deleted object or embed its plugin content. Deleted,
+     * they are inert like the active elements (9B.6).
+     */
+    var EMBEDDED_CONTENT_TAG_NAMES = new Set(['iframe', 'embed', 'object', 'frame']);
+
+    /**
+     * Attributes that make a deleted element act when it is shown: autoplay plays deleted media,
+     * autofocus moves the focus to a deleted control. In deleted content they, the `on…` event
+     * handler attributes and `id` are renamed with DELETED_ATTRIBUTE_PREFIX (9B.5, 9B.6).
+     */
+    var ACTING_ATTRIBUTE_NAMES = new Set(['autoplay', 'autofocus']);
+
+    /**
+     * The prefix of the names attributes take in deleted content (see ACTING_ATTRIBUTE_NAMES):
+     * `onerror` becomes `data-diff-deleted-onerror`, `id` becomes DELETED_ID_ATTRIBUTE. Reserved.
+     */
+    var DELETED_ATTRIBUTE_PREFIX = 'data-diff-deleted-';
+
+    /**
+     * The attribute that records a changed doctype on the html element: "ins", "del" or
+     * "changed" (see render). Reserved.
+     */
+    var DOCTYPE_CHANGE_ATTRIBUTE = 'data-diff-doctype';
+
+    /**
+     * Elements that are valid only in a specific parent (table parts, list items, definitions,
+     * options). An <ins> or <del> around a whole one is invalid there and the HTML parser moves
+     * it out (a `<del>` around a `<tr>` lands before the table, the row stays unmarked) or
+     * ignores it (inside a select); such a whole element is marked by DIFF_NODE_ATTRIBUTE on
+     * its start tag instead (9B.1).
+     */
+    var PARENT_RESTRICTED_TAG_NAMES = new Set(['tr', 'td', 'th', 'tbody', 'thead', 'tfoot',
+        'caption', 'colgroup', 'li', 'dt', 'dd', 'option', 'optgroup']);
+
+    /**
+     * The elements the HTML parser makes once and merges later start tags into: a
+     * DIFF_NODE_ATTRIBUTE on a second html or body start tag would mark the one element, and
+     * with it the whole document, so their start tags are never marked.
+     */
+    var MERGED_TAG_NAMES = new Set(['html', 'body']);
 
     /**
      * The name of the element whose change is shown as one changed element (see render).
@@ -3885,7 +4874,8 @@
      * @param {string} operationIndexAttribute The operation index attribute name of the call.
      *
      * @throws {ReservedAttributeError} If a start tag in the document has data-diff-node,
-     *    data-diff-deleted-id or the operation index attribute (names compared in ASCII
+     *    data-diff-doctype, an attribute beginning with data-diff-deleted- (the names attributes
+     *    take in deleted content) or the operation index attribute (names compared in ASCII
      *    lower case, as HTML reads them).
      */
     function rejectReservedAttributes(html, operationIndexAttribute){
@@ -3893,16 +4883,17 @@
         if (!/data-/i.test(html)){
             return;
         }
-        var reserved = [DIFF_NODE_ATTRIBUTE, DELETED_ID_ATTRIBUTE, operationIndexAttribute];
+        var reserved = [DIFF_NODE_ATTRIBUTE, DOCTYPE_CHANGE_ATTRIBUTE, operationIndexAttribute];
         someStartTag(html, function(tag, start){
             var attributes = [];
             scanTag(html, start, attributes);
             attributes.forEach(function(attribute){
                 var name = asciiLowerCase(html.slice(attribute.nameStart, attribute.nameEnd));
-                if (reserved.indexOf(name) !== -1){
+                if (reserved.indexOf(name) !== -1 || name.startsWith(DELETED_ATTRIBUTE_PREFIX)){
                     throw new ReservedAttributeError('the input has a start tag with the ' +
                         'attribute "' + name +
-                        '", which the diff reserves for its own markup (' + reserved.join(', ') +
+                        '", which the diff reserves for its own markup (' +
+                        reserved.concat([DELETED_ATTRIBUTE_PREFIX + '*']).join(', ') +
                         '): ' + JSON.stringify(html.slice(start, Math.min(tag.end, start + 120))));
                 }
             });
@@ -3957,31 +4948,193 @@
     }
 
     /**
-     * Rewrites the start tag a token begins with: adds attributes before its end ('>', or the
-     * '/' of a self-closing '/>'), and, for an element emitted as deleted, renames every `id`
-     * attribute to DELETED_ID_ATTRIBUTE.
+     * Rewrites a start tag: adds attributes before its end ('>', or the '/' of a self-closing
+     * '/>'), and, in deleted content, renames the attributes that would act or collide (see
+     * renamedDeletedAttributes).
      *
-     * @param {string} string The token's string; it begins with a complete start tag.
+     * @param {string} string Text that begins with a complete start tag (a token's string).
      * @param {string} addedAttributes The attributes to add, each with a space before it, or ''.
-     * @param {boolean} renamesIds Whether to rename id attributes.
+     * @param {boolean} isDeleted Whether the element is emitted as deleted.
      *
-     * @return {string} The token's string with its start tag rewritten.
+     * @return {string} The text with its start tag rewritten.
      */
-    function rewriteStartTag(string, addedAttributes, renamesIds){
+    function rewriteStartTag(string, addedAttributes, isDeleted){
         var startTag = parseStartTag(string);
         var insertAt = startTag.end - (startTag.selfClosing ? 2 : 1);
         var result = string.slice(0, insertAt) + addedAttributes + string.slice(insertAt);
-        if (renamesIds){
-            // From the last, so that the earlier positions still hold; all are before insertAt.
-            for (var index = startTag.attributes.length - 1; index >= 0; index--){
-                var attribute = startTag.attributes[index];
-                if (attribute.name === 'id'){
-                    result = result.slice(0, attribute.nameStart) + DELETED_ID_ATTRIBUTE +
-                        result.slice(attribute.nameEnd);
-                }
+        return isDeleted ? renamedDeletedAttributes(result, startTag.attributes) : result;
+    }
+
+    /**
+     * Renames, in a deleted start tag, `id` to DELETED_ID_ATTRIBUTE (the output must not have
+     * the id twice when the new document keeps it) and the `on…` event handlers, autoplay and
+     * autofocus to DELETED_ATTRIBUTE_PREFIX + name (deleted content must not run handlers, play
+     * or take the focus). Only attributes of the tag count, never text inside a value.
+     *
+     * @param {string} string Text that begins with the start tag.
+     * @param {Array.<Object>} attributes The tag's attributes from parseStartTag; their
+     *    positions hold for `string` up to the end of the last one.
+     *
+     * @return {string} The text with the attributes renamed.
+     */
+    function renamedDeletedAttributes(string, attributes){
+        // From the last, so that the earlier positions still hold.
+        for (var index = attributes.length - 1; index >= 0; index--){
+            var attribute = attributes[index];
+            var name = attribute.name;
+            var renamed = name === 'id' ? DELETED_ID_ATTRIBUTE :
+                (name.startsWith('on') || ACTING_ATTRIBUTE_NAMES.has(name)) ?
+                    DELETED_ATTRIBUTE_PREFIX + name : null;
+            if (renamed !== null){
+                string = string.slice(0, attribute.nameStart) + renamed +
+                    string.slice(attribute.nameEnd);
             }
         }
-        return result;
+        return string;
+    }
+
+    /**
+     * Checks whether a deleted element must be emitted inert (inside a template, see
+     * inertMarkup): it acts on the page wherever it is (ACTIVE_TAG_NAMES in HTML,
+     * SVG_ACTIVE_TAG_NAMES in svg) or loads embedded content (EMBEDDED_CONTENT_TAG_NAMES).
+     *
+     * @param {string|null} name The element's lower-case name.
+     * @param {string} namespace Its Namespace.
+     *
+     * @return {boolean} True if a deleted one is made inert.
+     */
+    function isInertWhenDeleted(name, namespace){
+        if (namespace === Namespace.html){
+            return ACTIVE_TAG_NAMES.has(name) || EMBEDDED_CONTENT_TAG_NAMES.has(name);
+        }
+        return namespace === Namespace.svg && SVG_ACTIVE_TAG_NAMES.has(name);
+    }
+
+    /**
+     * Wraps deleted markup in an inert container: `<template data-diff-node="del">`, whose
+     * content the browser parses but never renders or runs. A template is a template only in
+     * HTML content; inside svg or MathML content `<template>` is a foreign element whose
+     * content acts, so there the template goes into an element whose content is HTML (an svg
+     * foreignObject, a MathML mtext), marked deleted itself; neither shows anything when it
+     * holds only a template.
+     *
+     * @param {string} markup The deleted markup.
+     * @param {string} namespace The Namespace of the content it is emitted in.
+     * @param {string} marking The marker attributes (` data-diff-node="del"` and the operation
+     *    index).
+     *
+     * @return {string} The wrapped markup.
+     */
+    function inertMarkup(markup, namespace, marking){
+        var template = '<template' + marking + '>' + markup + '</template>';
+        if (namespace === Namespace.svg){
+            return '<foreignObject' + marking + '>' + template + '</foreignObject>';
+        }
+        if (namespace === Namespace.mathml){
+            return '<mtext' + marking + '>' + template + '</mtext>';
+        }
+        return template;
+    }
+
+    /**
+     * Makes deleted markup (a whole element token, such as an atomic svg, link or caller-listed
+     * element) unable to act while keeping what it shows: every start tag in it has its acting
+     * and id attributes renamed (see renamedDeletedAttributes), and every element in it that
+     * must be inert (see isInertWhenDeleted) is wrapped whole in an inert container (see
+     * inertMarkup). Before 9B.6 the whole token went into a template, which also hid its text:
+     * a deleted svg icon with a style showed nothing. Markup is read as the tokenizer reads it:
+     * comments, CDATA, attribute values and raw text are not tags.
+     *
+     * @param {string} html The deleted markup.
+     * @param {NamespaceStack|null} outerNamespaces The namespaces where it starts.
+     * @param {string} marking The marker attributes for inert containers.
+     *
+     * @return {string} The markup made inert.
+     */
+    function deactivatedMarkup(html, outerNamespaces, marking){
+        var finder = createFinder(html);
+        var elements = createElementReader(html, finder);
+        var namespaces = outerNamespaces ? outerNamespaces.copy() : new NamespaceStack();
+        var output = '';
+        var copied = 0;
+        var position = 0;
+        for (;;){
+            var lessThan = html.indexOf('<', position);
+            if (lessThan === -1){
+                break;
+            }
+            var markup = readMarkupAt(html, lessThan, namespaces.inForeignContent(), finder);
+            if (!markup){
+                position = lessThan + 1;
+                continue;
+            }
+            if (!markup.complete){
+                break;
+            }
+            position = markup.end;
+            var tag = markup.tag;
+            if (!tag){
+                continue;
+            }
+            if (tag.isEndTag){
+                namespaces.endTag(tag.name);
+                continue;
+            }
+            var inHTMLContent = !namespaces.inForeignContent();
+            var contentNamespace = inHTMLContent ? Namespace.html : namespaces.top().namespace;
+            var namespace = namespaces.namespaceOf(tag.name);
+            var isRawText = namespace === Namespace.html && RAW_TEXT_TAG_NAMES.has(tag.name);
+            if (isInertWhenDeleted(tag.name, namespace)){
+                var elementEnd = tag.end;
+                if (isRawText){
+                    var rawText = elements.endOfRawTextElement(tag.name, tag.end);
+                    elementEnd = rawText.complete ? rawText.end : html.length;
+                } else if (!(namespace === Namespace.html ? VOID_ELEMENT_NAMES.has(tag.name) :
+                        tag.selfClosing)){
+                    var element = elements.endOfAtomicElement(tag, lessThan, namespaces);
+                    elementEnd = element ? element.end : html.length;
+                }
+                output += html.slice(copied, lessThan) +
+                    inertMarkup(html.slice(lessThan, elementEnd), contentNamespace, marking);
+                copied = position = elementEnd;
+                continue;
+            }
+            var startTag = parseStartTag(html.slice(lessThan, tag.end));
+            var renamed = renamedDeletedAttributes(html.slice(lessThan, tag.end),
+                startTag.attributes);
+            if (renamed.length !== tag.end - lessThan ||
+                    renamed !== html.slice(lessThan, tag.end)){
+                output += html.slice(copied, lessThan) + renamed;
+                copied = tag.end;
+            }
+            if (inHTMLContent && tag.name === PLAINTEXT_TAG_NAME){
+                break;
+            }
+            if (isRawText){
+                var rawTextEnd = elements.endOfRawTextElement(tag.name, tag.end);
+                if (!rawTextEnd.complete){
+                    break;
+                }
+                position = rawTextEnd.end;
+            } else {
+                namespaces.startTag(tag, html, lessThan);
+            }
+        }
+        return output + html.slice(copied);
+    }
+
+    /**
+     * The namespace of an element whose start tag is read in content of a namespace (see
+     * readStructure's contentNamespaces).
+     *
+     * @param {string} contentNamespace The Namespace of the content.
+     * @param {string} name The element's lower-case name.
+     *
+     * @return {string} The element's Namespace.
+     */
+    function elementNamespace(contentNamespace, name){
+        return namespaceOfStartTag(contentNamespace === Namespace.html ? null :
+            {name: '', namespace: contentNamespace, holdsHTML: false}, name);
     }
 
     /**
@@ -3991,23 +5144,35 @@
      *
      * - Runs of text, void elements and whole (atomic) elements are wrapped in <del> or <ins>;
      *   a run of collapsible whitespace alone is not marked, and only the after document's is
-     *   kept (5.1). Whitespace inside pre or listing, and a non-breaking space, show, so a run
-     *   of them alone is marked.
+     *   kept (5.1). Whitespace inside pre or listing shows, so a run of it alone is marked. A
+     *   non-breaking space compares equal to a space (9B.9), so outside pre it is collapsible
+     *   whitespace too.
      * - The start tag of an element that is in the change as a whole gets data-diff-node and the
      *   operation index; its content is rendered the same way. Wrapping such an element was
-     *   invalid where its parent restricts content (`<del>` around an li or a td).
+     *   invalid where its parent restricts content (`<del>` around an li or a td). Not html or
+     *   body: the parser merges their start tags into one element.
      * - Void elements whose parents restrict content get the attributes instead of a wrapper
-     *   (see ATTRIBUTE_MARKED_VOID_TAG_NAMES).
+     *   (see ATTRIBUTE_MARKED_VOID_TAG_NAMES), and so do whole (atomic) elements that only fit
+     *   a specific parent (see PARENT_RESTRICTED_TAG_NAMES). So does an element before which
+     *   the parser does not reopen closed formatting elements (a script, an hr) where some
+     *   wait to be reopened (9B.8): a wrapper's start tag would reopen them around it; for the
+     *   same reason an empty p made by a lone </p> is then written as a marked `<p></p>`.
+     * - Inside a select the parser ignores <ins> and <del>: there a change holds the whole
+     *   option, option group or select (see readStructure, balanceOperations), which is marked,
+     *   and its content is emitted without wrappers.
+     * - In a document's head (written or implied) a wrapper would end the head: deleted head
+     *   content is made inert, inserted head content is marked on its start tag.
      * - An end tag HTML implies (an implied token) is written out: what the rendering puts after
      *   it, such as the other side of the change, must not land inside the element.
-     * - A deleted active element, or a deleted whole element holding one, is emitted inside
-     *   `<template data-diff-node="del">`, where it is inert: a deleted style sheet in a <del>
-     *   still styled the page. In svg or MathML an active element is a start tag, content and
-     *   end tag, not one token: the whole element goes into the template, so that the template
-     *   never ends inside it.
+     * - A tag the parser ignores in its document (no partner) is emitted as is when inserted
+     *   (the parser ignores it in the output too) and left out when deleted: written out live
+     *   it could end or start an element of the output (9B.2).
+     * - Deleted content must not act (9B.6): a deleted active or embedded element (see
+     *   isInertWhenDeleted), as a token or as a whole element in the change, is emitted inert
+     *   (see inertMarkup); inside other deleted whole elements only such descendants are, and
+     *   the rest still shows (see deactivatedMarkup). Every deleted start tag has its id,
+     *   event handler, autoplay and autofocus attributes renamed (9B.5).
      * - A whole head: see render.
-     * - In elements emitted as deleted, `id` becomes data-diff-deleted-id.
-     * - Any other tag (an end tag, a tag without a partner in its document) is emitted as is.
      *
      * @param {string} side 'del' or 'ins'.
      * @param {Array.<Object>} tokens The tokens of that side's document.
@@ -4022,6 +5187,7 @@
     function renderChange(side, tokens, start, end, structure, opIndex, context){
         var isDeleted = side === 'del';
         var operationIndex = ' ' + context.operationIndexAttribute + '="' + opIndex + '"';
+        var inertMarking = ' ' + DIFF_NODE_ATTRIBUTE + '="del"' + operationIndex;
         var wrapperStart = markerStart(side, opIndex, context);
         var output = '';
         var wrapped = '';
@@ -4048,9 +5214,20 @@
             return rewriteStartTag(string, ' ' + DIFF_NODE_ATTRIBUTE + '="' + kind + '"' +
                 operationIndex, isDeleted);
         }
-        function inert(string){
-            return '<template ' + DIFF_NODE_ATTRIBUTE + '="del"' + operationIndex + '>' + string +
-                '</template>';
+        function inert(string, namespace){
+            return inertMarkup(string, namespace, inertMarking);
+        }
+        // A deleted whole element token made unable to act (see deactivatedMarkup).
+        function deactivated(string, index){
+            if (!isDeleted || string.indexOf('<') === -1){
+                return string;
+            }
+            var namespaces = new NamespaceStack();
+            if (structure.contentNamespaces[index] !== Namespace.html){
+                namespaces.frames.push({name: '', namespace: structure.contentNamespaces[index],
+                    holdsHTML: false});
+            }
+            return deactivatedMarkup(string, namespaces, inertMarking);
         }
 
         for (var index = start; index <= end; index++){
@@ -4058,33 +5235,65 @@
             var string = renderedString(token);
             var role = structure.roles[index];
             var partner = structure.partners[index];
+            var namespace = structure.contentNamespaces[index];
+            var name = leadingStartTagName(string);
             var isWholeElementInChange = role === TagRole.start && partner > index &&
                 partner <= end;
-            if (token.implied){
-                emit('</' + token.key.slice(2, -1) + '>');
+            if (isDoctype(token.string)){
+                // See doctypeOpening.
+                continue;
+            } else if (token.implied){
+                if (partner !== -1){
+                    emit('</' + token.key.slice(2, -1) + '>');
+                }
             } else if (isWholeHead(token)){
                 if (!isDeleted){
                     emit(marked(string, context.headChanged ? 'changed' : 'ins'));
                 } else if (!context.headChanged){
-                    emit(inert(string));
+                    emit(inert(string, namespace));
                 }
             } else if (isDeleted && isWholeElementInChange &&
-                    ACTIVE_TAG_NAMES.has(leadingStartTagName(string))){
-                emit(inert(renderedStrings(tokens, index, partner)));
+                    isInertWhenDeleted(name, elementNamespace(namespace, name))){
+                emit(inert(renderedStrings(tokens, index, partner), namespace));
                 index = partner;
-            } else if (isDeleted && holdsActiveElement(string)){
-                emit(inert(string));
+            } else if ((role === TagRole.start || role === TagRole.end) && partner === -1){
+                // A tag its document's parser ignores.
+                if (!isDeleted){
+                    emit(string);
+                }
             } else if (role === TagRole.start){
-                emit(isWholeElementInChange ? marked(string, side) : string);
+                emit(!isWholeElementInChange ? string :
+                    MERGED_TAG_NAMES.has(name) ? rewriteStartTag(string, '', isDeleted) :
+                        marked(string, side));
             } else if (role === TagRole.end){
                 emit(string);
-            } else if (role === TagRole.complete &&
-                    ATTRIBUTE_MARKED_VOID_TAG_NAMES.has(leadingStartTagName(string))){
+            } else if (name !== null && isDeleted &&
+                    isInertWhenDeleted(name, elementNamespace(namespace, name))){
+                emit(inert(string, namespace));
+            } else if (structure.selectContainers[index] !== -1){
+                // Inside a select, where the change holds the marked option, option group or
+                // select: the parser would drop a wrapper.
+                emit(name === null ? string : rewriteStartTag(string, '', isDeleted));
+            } else if (structure.inHead[index] && name !== null){
+                emit(isDeleted ? inert(string, namespace) : marked(string, 'ins'));
+            } else if (role === TagRole.complete && name === null && token.key === '</p>' &&
+                    structure.reconstructionPending[index]){
+                // A </p> with no open p is an empty p (see readStructure): written as one, so
+                // that no wrapper reopens formatting elements around it.
+                emit('<p ' + DIFF_NODE_ATTRIBUTE + '="' + side + '"' + operationIndex + '></p>');
+            } else if (role === TagRole.complete && name !== null &&
+                    (ATTRIBUTE_MARKED_VOID_TAG_NAMES.has(name) ||
+                        (structure.reconstructionPending[index] &&
+                            NON_RECONSTRUCTING_START_TAG_NAMES.has(name)))){
                 emit(marked(string, side));
+            } else if (role === null && name !== null && (PARENT_RESTRICTED_TAG_NAMES.has(name) ||
+                    (structure.reconstructionPending[index] &&
+                        NON_RECONSTRUCTING_START_TAG_NAMES.has(name)))){
+                emit(marked(deactivated(string, index), side));
             } else {
-                var name = leadingStartTagName(string);
-                wrapped += isDeleted && name !== null && /id/i.test(string) ?
-                    rewriteStartTag(string, '', true) : string;
+                wrapped += name === null ? string : role === null ?
+                    rewriteStartTag(deactivated(string, index), '', isDeleted) :
+                    rewriteStartTag(string, '', isDeleted);
                 wrappedShows = wrappedShows || !isCollapsibleWhitespace(token);
             }
         }
@@ -4094,8 +5303,8 @@
 
     /**
      * Checks whether a token is whitespace that HTML collapses when it shows text: its key is
-     * the collapsed ' ' (references decoded) and it is not inside pre or listing. A
-     * non-breaking space is not: it keeps its width and stops a line break.
+     * the collapsed ' ' (references decoded; a non-breaking space counts as a space, 9B.9) and
+     * it is not inside pre or listing.
      *
      * @param {Object} token The token.
      *
@@ -4177,18 +5386,21 @@
      * @param {Array.<Object>} operations The list of operations, see renderOperations.
      * @param {string} dataPrefix The validated data attribute prefix, or ''.
      * @param {string} className The escaped class name, or ''.
+     * @param {Object} [structures] {before, after} from readStructure (read as documents if
+     *    either is one), see documentStructures.
      *
      * @return {string} The rendering of the list of operations.
      */
-    function render(beforeTokens, afterTokens, operations, dataPrefix, className){
+    function render(beforeTokens, afterTokens, operations, dataPrefix, className, structures){
         var lastBefore = beforeTokens[beforeTokens.length - 1];
         var lastAfter = afterTokens[afterTokens.length - 1];
         var heldBefore = lastBefore && lastBefore.unterminated ? lastBefore : null;
         var heldAfter = lastAfter && lastAfter.unterminated ? lastAfter : null;
         var beforeEnd = beforeTokens.length - (heldBefore ? 1 : 0);
         var afterEnd = afterTokens.length - (heldAfter ? 1 : 0);
-        var beforeStructure = readStructure(beforeTokens);
-        var afterStructure = readStructure(afterTokens);
+        structures = structures || documentStructures(beforeTokens, afterTokens);
+        var beforeStructure = structures.before;
+        var afterStructure = structures.after;
 
         function hasChangedHead(tokens, start, end){
             for (var index = start; index <= end; index++){
@@ -4219,9 +5431,23 @@
         var rendering = operations.map(function(op, index){
             var parts = '';
             if (op.action === 'equal'){
-                for (var position = op.startInAfter; position <= op.endInAfter &&
-                        position < afterEnd; position++){
-                    parts += renderedString(afterTokens[position]);
+                var last = Math.min(op.endInAfter, afterEnd - 1);
+                // The implied end tags just before a change are written out (9B.3): what the
+                // change emits next is not what the after document has next, and a deleted
+                // run landed inside the element HTML had already ended (`<p>a</p>x` →
+                // `<p>a<div>`: x inside the paragraph).
+                var writtenFrom = last + 1;
+                if (index + 1 < operations.length){
+                    while (writtenFrom - 1 >= op.startInAfter &&
+                            afterTokens[writtenFrom - 1].implied){
+                        writtenFrom--;
+                    }
+                }
+                for (var position = op.startInAfter; position <= last; position++){
+                    var token = afterTokens[position];
+                    parts += isDoctype(token.string) ? '' :
+                        position >= writtenFrom && afterStructure.partners[position] !== -1 ?
+                            '</' + token.key.slice(2, -1) + '>' : renderedString(token);
                 }
                 return parts;
             }
@@ -4235,8 +5461,90 @@
             }
             return parts;
         }).join('');
-        return rendering + unterminatedEnding(heldBefore, heldAfter, beforeTokens.length - 1,
-            afterTokens.length - 1, operations, context);
+        return doctypeOpening(beforeTokens, afterTokens, operations, context) + rendering +
+            unterminatedEnding(heldBefore, heldAfter, beforeTokens.length - 1,
+                afterTokens.length - 1, operations, context);
+    }
+
+    /**
+     * Reads the structure of both documents of a diff, both as documents if either is one (a
+     * page showing the diff reads the output that way), for balancing and rendering alike. The
+     * pairing is the same either way (only an explicit head element ends differently, and a
+     * document that has one is a document anyway); only where head content goes differs.
+     *
+     * @param {Array.<Object>} beforeTokens The before tokens.
+     * @param {Array.<Object>} afterTokens The after tokens.
+     *
+     * @return {Object} {before, after}: the structures from readStructure.
+     */
+    function documentStructures(beforeTokens, afterTokens){
+        var isDocument = isDocumentTokens(beforeTokens) || isDocumentTokens(afterTokens);
+        return {before: readStructure(beforeTokens, isDocument),
+            after: readStructure(afterTokens, isDocument)};
+    }
+
+    /**
+     * The index of a document's leading doctype: its first token if that is a doctype, after
+     * whitespace (comments are removed). Only a leading doctype sets the document's mode; the
+     * parser ignores any other.
+     *
+     * @param {Array.<Object>} tokens The tokens.
+     *
+     * @return {number} The index, or -1.
+     */
+    function leadingDoctypeIndex(tokens){
+        for (var index = 0; index < tokens.length; index++){
+            var token = tokens[index];
+            if (isDoctype(token.string)){
+                return index;
+            }
+            if (token.implied || token.key !== ' '){
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The start of a rendering: the after document's leading doctype, unwrapped, and a record
+     * of a changed doctype (9B.4). A doctype counts only as the first thing in a document:
+     * inside an <ins> (or after deleted content) it was ignored, and the output took the
+     * quirks mode while the after document was in no-quirks mode. So doctype tokens are never
+     * rendered where their operations are; the after document's leading one comes first, and
+     * when the leading doctypes differ (one added, removed or changed), an html start tag with
+     * data-diff-doctype ("ins", "del" or "changed") and the operation index follows it: the
+     * parser makes it the document's html element (merging the attributes of an html start tag
+     * the document has), where an attribute is valid.
+     *
+     * @param {Array.<Object>} beforeTokens The before tokens.
+     * @param {Array.<Object>} afterTokens The after tokens.
+     * @param {Array.<Object>} operations The operations.
+     * @param {Object} context The call's rendering context, see render.
+     *
+     * @return {string} The text to begin the rendering with.
+     */
+    function doctypeOpening(beforeTokens, afterTokens, operations, context){
+        var beforeIndex = leadingDoctypeIndex(beforeTokens);
+        var afterIndex = leadingDoctypeIndex(afterTokens);
+        var opening = afterIndex === -1 ? '' : afterTokens[afterIndex].string;
+        var beforeKey = beforeIndex === -1 ? null : beforeTokens[beforeIndex].key;
+        var afterKey = afterIndex === -1 ? null : afterTokens[afterIndex].key;
+        if (beforeKey === afterKey){
+            return opening;
+        }
+        var change = afterKey === null ? 'del' : beforeKey === null ? 'ins' : 'changed';
+        var opIndex = 0;
+        operations.forEach(function(op, index){
+            if (afterIndex !== -1 && op.action !== 'delete' && op.startInAfter <= afterIndex &&
+                    afterIndex <= op.endInAfter){
+                opIndex = index;
+            } else if (afterIndex === -1 && op.action !== 'insert' &&
+                    op.startInBefore <= beforeIndex && beforeIndex <= op.endInBefore){
+                opIndex = index;
+            }
+        });
+        return opening + '<html ' + DOCTYPE_CHANGE_ATTRIBUTE + '="' + change + '" ' +
+            context.operationIndexAttribute + '="' + opIndex + '">';
     }
 
     /**
@@ -4345,8 +5653,8 @@
      *     first, whatever the inputs).
      * @throws {TypeError} If before or after is not a string.
      * @throws {ReservedAttributeError} If a start tag in either document carries an attribute
-     *     the diff adds itself: data-diff-node, data-diff-deleted-id or the operation index
-     *     attribute of this call.
+     *     the diff adds itself: data-diff-node, data-diff-doctype, one beginning with
+     *     data-diff-deleted- or the operation index attribute of this call.
      */
     function diff(before, after, className, dataPrefix, atomicTags){
         // Validate first, so that an invalid option fails the same way whatever the inputs.
@@ -4365,8 +5673,9 @@
 
         before = tokenize(before, atomicTagNames);
         after = tokenize(after, atomicTagNames);
-        var ops = calculateOperations(before, after);
-        return render(before, after, ops, prefix, escapedClass);
+        var structures = documentStructures(before, after);
+        var ops = calculateOperations(before, after, structures);
+        return render(before, after, ops, prefix, escapedClass, structures);
     }
 
     diff.InvalidOptionError = InvalidOptionError;

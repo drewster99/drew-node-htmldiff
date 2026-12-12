@@ -37,9 +37,10 @@ describe('Diff', function(){
       });
   
       // 9A.5: a non-breaking space keeps its width and stops a line break; it is not a space.
-      it('should consider non-breaking spaces and regular spaces as different', function(){
-        expect(cut('Hello&nbsp;world', 'Hello world')).to.equal(
-          'Hello<del data-operation-index="1">&nbsp;</del> world');
+      // 9B.9 (Andrew, 2026-12-11; reverses 9A.5): a swap alone shows no marker.
+      it('should consider non-breaking spaces and regular spaces as equal', function(){
+        expect(cut('Hello&nbsp;world', 'Hello world')).to.equal('Hello world');
+        expect(cut('Hello world', 'Hello&nbsp;world')).to.equal('Hello&nbsp;world');
       });
     }); // describe('Whitespace differences')
   

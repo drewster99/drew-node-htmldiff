@@ -11,13 +11,18 @@
 //     parser (a second attribute of the same name on one tag is dropped). So: the number of
 //     marker names in the output source equals the number the parsed output has as attribute
 //     names plus the number in its text, comment and attribute-value data, and the latter is at
-//     most the number in the two inputs' data (an input may hold such names as text).
+//     most the number in the two inputs' data (an input may hold such names as text). Since 9B
+//     only elements made from a start tag in the source count: the parser copies formatting
+//     elements, attributes and all, where it reopens or restructures them (9B.8), and a copy
+//     has no source location.
 //
 // (b) Projections. The parsed output is projected to each side and compared with the parsed
 //     input of that side:
 //     - before: marker <ins> elements and elements with data-diff-node="ins" are removed with
 //       their content; marker <del> elements and inert `<template data-diff-node="del">` are
-//       unwrapped (a template's content); elements with data-diff-node="del" are kept.
+//       unwrapped (a template's content), and so is the svg foreignObject or MathML mtext
+//       marked "del" that holds only such a template (the inert container in foreign content,
+//       9B.6); elements with data-diff-node="del" are kept.
 //     - after: marker <del> elements, elements with data-diff-node="del" and inert templates are
 //       removed with their content; marker <ins> elements are unwrapped; elements with
 //       data-diff-node="ins" are kept.
@@ -27,6 +32,8 @@
 //     Inputs with an html, head or body tag or a doctype are parsed as documents (all three
 //     strings then are); others as the content of a body element (see parseHtml). A
 //     document's html, head and body elements are transparent (see TRANSPARENT_ELEMENT_NAMES).
+//     A document's output must have the after document's mode (quirks, limited quirks or no
+//     quirks: the doctype decides it, 9B.4).
 //     The diff's own attributes are removed from kept elements. Comments are left out of every
 //     tree: the tokenizer removes most of them (documented). The after side is compared exactly:
 //     namespaces, element names, attributes (sorted by name) and text. The before side is
@@ -39,7 +46,6 @@
 //     <del>.
 var parse5 = require('parse5');
 var diff = require('../../js/htmldiff');
-var structure = require('./structure');
 
 var HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 var DIFF_NODE_ATTRIBUTE = 'data-diff-node';
@@ -82,8 +88,20 @@ function countMarkerNames(text){
  * Counts the marker names in a parsed tree: as attribute names of elements, and inside text,
  * comment and attribute-value data.
  */
-function markerNameCounts(node, counts){
+function markerNameCounts(node, counts, seenStartTags){
     counts = counts || {attributes: 0, data: 0};
+    // A copy the parser made of a formatting element has no source location, or the location
+    // of the start tag it copies (see the header); inputs are parsed without locations and
+    // every element counts.
+    var isCopy = false;
+    if (seenStartTags && node.tagName){
+        var location = node.sourceCodeLocation;
+        var startOffset = location && location.startTag ? location.startTag.startOffset : null;
+        isCopy = startOffset === null || seenStartTags.has(startOffset);
+        if (startOffset !== null){
+            seenStartTags.add(startOffset);
+        }
+    }
     if (node.nodeName === '#text'){
         counts.data += countMarkerNames(node.value);
     } else if (node.nodeName === '#comment'){
@@ -91,18 +109,31 @@ function markerNameCounts(node, counts){
     } else if (node.nodeName === '#documentType'){
         counts.data += countMarkerNames(node.name || '');
     }
-    (node.attrs || []).forEach(function(attribute){
+    (isCopy ? [] : node.attrs || []).forEach(function(attribute){
         counts.attributes += countMarkerNames(attribute.name);
         counts.data += countMarkerNames(attribute.value);
     });
     childrenOf(node).forEach(function(child){
-        markerNameCounts(child, counts);
+        markerNameCounts(child, counts, seenStartTags);
     });
     return counts;
 }
 
 function escapeText(text){
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Whether an element is the inert container the diff uses in svg or MathML content: a
+ * foreignObject or mtext marked deleted whose only child is a template marked deleted.
+ */
+function isInertHolder(node){
+    if (node.nodeName !== 'foreignObject' && node.nodeName !== 'mtext'){
+        return false;
+    }
+    var children = node.childNodes || [];
+    return children.length === 1 && children[0].nodeName === 'template' &&
+        attributeValue(children[0], DIFF_NODE_ATTRIBUTE) === 'del';
 }
 
 /**
@@ -145,7 +176,12 @@ function canonical(node, how){
             }
             unwrap = true;
         } else if (diffNode !== null){
-            if (name === 'template' && diffNode === 'del'){
+            if (diffNode === 'del' && isInertHolder(current)){
+                if (how.side === 'after'){
+                    return;
+                }
+                unwrap = true;
+            } else if (name === 'template' && diffNode === 'del'){
                 if (how.side === 'after'){
                     return;
                 }
@@ -216,8 +252,10 @@ var BODY_CONTEXT = (function(){
  * content of a body element, so that whitespace at its start and metadata (a script, a style)
  * stay where they are rather than moving into an implied head.
  */
-function parseHtml(html, asDocument){
-    return asDocument ? parse5.parse(html) : parse5.parseFragment(BODY_CONTEXT, html);
+function parseHtml(html, asDocument, withLocations){
+    var options = {sourceCodeLocationInfo: !!withLocations};
+    return asDocument ? parse5.parse(html, options) :
+        parse5.parseFragment(BODY_CONTEXT, html, options);
 }
 
 function hasChangedElement(node){
@@ -240,11 +278,11 @@ function domProblems(before, after, output, options){
     var operationIndexAttribute = operationIndexAttributeName(options && options.dataPrefix);
     var problems = [];
     var asDocument = isDocument(before) || isDocument(after);
-    var parsedOutput = parseHtml(output, asDocument);
+    var parsedOutput = parseHtml(output, asDocument, true);
     var parsedBefore = parseHtml(before, asDocument);
     var parsedAfter = parseHtml(after, asDocument);
 
-    var outputCounts = markerNameCounts(parsedOutput);
+    var outputCounts = markerNameCounts(parsedOutput, null, new Set());
     var inputData = markerNameCounts(parsedBefore).data + markerNameCounts(parsedAfter).data;
     var sourceCount = countMarkerNames(output);
     if (sourceCount !== outputCounts.attributes + outputCounts.data){
@@ -254,6 +292,11 @@ function domProblems(before, after, output, options){
     if (outputCounts.data > inputData){
         problems.push('marker names in text, comments or attribute values: ' + outputCounts.data +
             ' in the output, ' + inputData + ' in the inputs');
+    }
+
+    if (asDocument && parsedOutput.mode !== parsedAfter.mode){
+        problems.push('document mode: output ' + parsedOutput.mode + ', after document ' +
+            parsedAfter.mode);
     }
 
     var omitHeadContent = hasChangedElement(parsedOutput);
@@ -291,27 +334,77 @@ function expectDomProjections(before, after, options){
 }
 
 /**
- * Whether the library's model of HTML element structure (optional end tags, as in
- * test/helpers/structure.js) agrees with the HTML parser for a document: the document parses
- * to the same tree as the document with every implied end tag written out. Not so where the
- * parser restructures misnested markup (the adoption agency algorithm for `<b>a<p>b</b>`,
- * foster parenting in tables), which neither models; the projection check cannot hold there.
+ * Whether a document has structure the library does not model (the documented remainder of
+ * 9B.8; see readStructure in js/htmldiff.js), where the projection checks cannot hold:
+ * - misnesting inside an atomic element: the element is one token, so a formatting element
+ *   opened inside it and reopened by the parser after it (`<a href="x"><b>1</a>2`), or an
+ *   element the parser moves out of it, is invisible to the pairing;
+ * - breakout start tags in svg or MathML content (`<svg><p>`), which end the foreign content;
+ * - foster parenting: content written directly in a table, outside its cells, which the
+ *   parser moves before the table.
+ * Each shows as an element whose start tag lies inside the source of such an element (an
+ * atomic token, an outermost svg or math element, a table) but which the parser did not put
+ * inside it. Before 9B the filter was dom.modeledAsHtml, which rejected every input that is not
+ * properly nested (the adoption agency case `<b>a<p>b</b>c</p>`); the library models those
+ * now.
  *
  * @param {string} html A document.
- * @return {boolean} True if the models agree.
+ * @param {string|null} [atomicTags] The atomic tags of the diff.
+ * @return {boolean} True if the document is outside the model.
  */
-function modeledAsHtml(html){
-    if (structure.nestingErrors(html).length){
-        return false;
-    }
-    var asDocument = isDocument(html);
-    var how = {side: null, exact: true};
-    return canonical(parseHtml(html, asDocument), how) ===
-        canonical(parseHtml(structure.explicitEndTags(html), asDocument), how);
+function outsideModel(html, atomicTags){
+    var tree = parseHtml(html, isDocument(html), true);
+    // Every element with a start tag in the source: {offset, ancestors (a Set of offsets)}.
+    var located = [];
+    var elementAt = new Map();
+    (function visit(node, ancestors){
+        var offset = null;
+        if (node.tagName && node.sourceCodeLocation && node.sourceCodeLocation.startTag){
+            offset = node.sourceCodeLocation.startTag.startOffset;
+            located.push({offset: offset, ancestors: ancestors, node: node});
+            if (!elementAt.has(offset)){
+                elementAt.set(offset, node);
+            }
+        }
+        var inner = offset === null ? ancestors : new Set(ancestors).add(offset);
+        childrenOf(node).forEach(function(child){
+            visit(child, inner);
+        });
+    })(tree, new Set());
+
+    var ranges = [];
+    located.forEach(function(element){
+        var node = element.node;
+        var parent = node.parentNode;
+        var isForeign = node.namespaceURI !== HTML_NAMESPACE;
+        var parentForeign = parent && parent.namespaceURI && parent.namespaceURI !== HTML_NAMESPACE;
+        if ((isForeign && !parentForeign) || (!isForeign && node.nodeName === 'table')){
+            var end = node.sourceCodeLocation.endTag ? node.sourceCodeLocation.endTag.endOffset :
+                html.length;
+            ranges.push({start: element.offset, end: end});
+        }
+    });
+    var position = 0;
+    diff.htmlToTokens(html, atomicTags).forEach(function(token){
+        // Removed comments are not in the tokens: find each token's text from the last end.
+        var start = token.string ? html.indexOf(token.string, position) : position;
+        position = start + token.string.length;
+        if (/^<[A-Za-z]/.test(token.string) && !token.unterminated &&
+                (token.closedByEndOfInput || /<\/[A-Za-z][^>]*>\s*$/.test(token.string)) &&
+                !/^<[^>]*>$/.test(token.string)){
+            ranges.push({start: start, end: position});
+        }
+    });
+    return ranges.some(function(range){
+        return located.some(function(element){
+            return element.offset > range.start && element.offset < range.end &&
+                !element.ancestors.has(range.start) && elementAt.has(range.start);
+        });
+    });
 }
 
 module.exports = {
-    modeledAsHtml: modeledAsHtml,
+    outsideModel: outsideModel,
     domProblems: domProblems,
     expectDomProjections: expectDomProjections
 };

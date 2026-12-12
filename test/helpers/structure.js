@@ -36,6 +36,11 @@ var CLOSED_BY_START_TAGS = {
     th: ['td', 'th']
 };
 var P_PARENTS_KEEPING_IT_OPEN = ['a', 'audio', 'del', 'ins', 'map', 'noscript', 'video'];
+// The formatting elements: their end tag never implies the end of an element inside them; the
+// parser's adoption agency algorithm restructures such input (`<b><p>x</b>`), which is not
+// properly nested (since 9B, which models it in the library).
+var FORMATTING_ELEMENT_NAMES = ['a', 'b', 'big', 'code', 'em', 'font', 'i', 'nobr', 's', 'small',
+    'strike', 'strong', 'tt', 'u'];
 
 /** Lower-cases ASCII letters only, as HTML folds tag names. */
 function asciiLowerCase(text){
@@ -199,9 +204,10 @@ function readElements(html){
             return;
         }
         // Elements left open inside it end here: implied where HTML allows it, otherwise a
-        // nesting error.
+        // nesting error. A formatting element's end tag ends nothing inside it.
+        var isFormatting = FORMATTING_ELEMENT_NAMES.indexOf(name) !== -1;
         while (open.length > index + 1){
-            if (mayEndWithParent(open.length - 1)){
+            if (!isFormatting && mayEndWithParent(open.length - 1)){
                 impliedEnds.push({at: at, name: open.pop().name});
             } else {
                 var unclosed = open.pop();
@@ -319,6 +325,66 @@ function readable(html, atomicTags){
     }).join('');
 }
 
+var INERT_HOLDER_START = /^<(foreignObject|mtext) data-diff-node="del" data-operation-index="\d+">/;
+var INERT_TEMPLATE_START = /^<template data-diff-node="del" data-operation-index="\d+">/;
+
+/**
+ * Undoes, inside one token of the diff (a deleted whole element), what the diff does to deleted
+ * markup since 9B: inert containers around active or embedded descendants (a marked template,
+ * in svg or MathML inside a marked foreignObject or mtext) are unwrapped, and attributes renamed
+ * with the data-diff-deleted- prefix (id, event handlers, autoplay, autofocus) get their names
+ * back, in every start tag of the token. Read with the library's tokenizer, so that raw text
+ * (a script holding "</template>") is not taken for tags.
+ */
+function restoredDeletedMarkup(string){
+    var strings = diff.htmlToTokens(string, 'z').map(function(token){
+        return token.string;
+    });
+    var parts = [];
+    // The depths (counting template start tags) at which an unwrapped template ends, and
+    // whether a holder end tag follows it.
+    var unwrapped = [];
+    var depth = 0;
+    for (var i = 0; i < strings.length; i++){
+        var part = strings[i];
+        if (INERT_HOLDER_START.test(part) && i + 1 < strings.length &&
+                INERT_TEMPLATE_START.test(strings[i + 1])){
+            depth++;
+            unwrapped.push({depth: depth, holder: true});
+            i++;
+            continue;
+        }
+        if (INERT_TEMPLATE_START.test(part)){
+            depth++;
+            unwrapped.push({depth: depth, holder: false});
+            continue;
+        }
+        if (/^<template[\s>]/i.test(part)){
+            depth++;
+        } else if (/^<\/template\s*>$/i.test(part)){
+            var top = unwrapped[unwrapped.length - 1];
+            if (top && top.depth === depth){
+                unwrapped.pop();
+                depth--;
+                if (top.holder){
+                    i++;
+                }
+                continue;
+            }
+            depth--;
+        }
+        if (/^<[A-Za-z]/.test(part)){
+            var tag = ELEMENT_TAG.exec(part);
+            var read = readTagAttributes(part, tag[0].length);
+            var end = read ? read.end : part.length;
+            part = part.slice(0, end).replace(/(\s)data-diff-deleted-(?=[^\s=\/>])/g, '$1') +
+                part.slice(end);
+        }
+        parts.push(part);
+    }
+    return parts.join('');
+}
+
 /**
  * Rebuilds one side from a diff: drops the other side's <ins>/<del> elements and the
  * elements marked with its data-diff-node (start tag to paired end tag, with content; a void
@@ -372,7 +438,14 @@ function reconstruct(output, side, atomicTags){
                 templateDepth++;
             }
         }
-        var changed = CHANGED_ELEMENT.exec(string);
+        // Only the token's own (leading) start tag: since 9B a deleted whole element can hold
+        // marked inert templates.
+        var leadingTagEnd = string.length;
+        if (tag && tag[1] !== '/'){
+            var leadingRead = readTagAttributes(string, tag[0].length);
+            leadingTagEnd = leadingRead ? leadingRead.end : string.length;
+        }
+        var changed = CHANGED_ELEMENT.exec(string.slice(0, leadingTagEnd));
         if (changed && changed[1] === dropped){
             var name = tagName;
             var read = readTagAttributes(string, tag[0].length);
@@ -399,13 +472,11 @@ function reconstruct(output, side, atomicTags){
             continue;
         }
         if (changed){
-            string = string.replace(CHANGED_ELEMENT, '');
+            string = string.slice(0, leadingTagEnd).replace(CHANGED_ELEMENT, '') +
+                string.slice(leadingTagEnd);
         }
-        if (side === 'before' && tag && tag[1] !== '/'){
-            var startTagRead = readTagAttributes(string, tag[0].length);
-            var startTagEnd = startTagRead ? startTagRead.end : string.length;
-            string = string.slice(0, startTagEnd).replace(/(\s)data-diff-deleted-id(?=[\s=\/>])/g,
-                '$1id') + string.slice(startTagEnd);
+        if (side === 'before' && tag && tag[1] !== '/' && string.indexOf('data-diff-') !== -1){
+            string = restoredDeletedMarkup(string);
         }
         kept.push(string);
     }
@@ -494,9 +565,9 @@ function keysWithoutUnpairedTags(html, atomicTags){
  * (up to the end tags HTML implies, see explicitEndTags), and the before document's keys without
  * whitespace. These are the documented losses: comments
  * (removed by the tokenizer), the before document's spelling of unchanged tokens, and
- * whitespace only the before document has. Since 9A, when the HTML parser reads both documents
- * as the library models them (see dom.modeledAsHtml), the parse5 checks of test/helpers/dom.js
- * must pass too.
+ * whitespace only the before document has. Since 9A the parse5 checks of test/helpers/dom.js
+ * must pass too; since 9B for every input outside the documented remainder (see
+ * dom.outsideModel), not only properly nested ones.
  *
  * A document that is not properly nested has tags without a partner; no balanced change can
  * hold them, and they are emitted unmarked, as before Phase 7. For such inputs, both sides are
@@ -514,20 +585,18 @@ function expectBothSidesRebuilt(before, after, atomicTags){
         // document leaves it to HTML to imply; that is the same element structure.
         expect(explicitEndTags(rebuiltAfter)).to.equal(explicitEndTags(readable(after, atomicTags)));
         expect(joinedKeys(rebuiltBefore, atomicTags)).to.equal(joinedKeys(before, atomicTags));
-        // Since 9A, also as a real HTML parser reads the output (required here, not at the top:
-        // dom.js requires this file).
-        // Not yet in a select: the parser ignores <ins> and <del> there (9B.1 marks options on
-        // their own start tags; remove this exclusion with it).
-        var dom = require('./dom');
-        var inSelect = /<select/i.test(before + after);
-        if (!inSelect && dom.modeledAsHtml(before) && dom.modeledAsHtml(after)){
-            expect(dom.domProblems(before, after, output), output).to.eql([]);
-        }
     } else {
         expect(keysWithoutUnpairedTags(rebuiltAfter, atomicTags))
             .to.equal(keysWithoutUnpairedTags(after, atomicTags));
         expect(keysWithoutUnpairedTags(rebuiltBefore, atomicTags))
             .to.equal(keysWithoutUnpairedTags(before, atomicTags));
+    }
+    // Since 9A, also as a real HTML parser reads the output (required here, not at the top:
+    // dom.js requires this file). Since 9B for every input, properly nested or not, select
+    // content included, outside the documented remainder (see dom.outsideModel).
+    var dom = require('./dom');
+    if (!dom.outsideModel(before, atomicTags) && !dom.outsideModel(after, atomicTags)){
+        expect(dom.domProblems(before, after, output), output).to.eql([]);
     }
     return output;
 }

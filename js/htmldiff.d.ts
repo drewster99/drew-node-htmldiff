@@ -22,8 +22,9 @@
  * (options are validated before any work, whatever the inputs).
  * @throws {TypeError} If `before` or `after` is not a string.
  * @throws {diff.ReservedAttributeError} If a start tag in either document carries an attribute
- * the diff adds itself: `data-diff-node`, `data-diff-deleted-id`, or the operation index
- * attribute of this call (`data-operation-index`, or `data-${dataPrefix}-operation-index`).
+ * the diff adds itself: `data-diff-node`, `data-diff-doctype`, any attribute beginning with
+ * `data-diff-deleted-`, or the operation index attribute of this call (`data-operation-index`,
+ * or `data-${dataPrefix}-operation-index`).
  */
 declare function diff(before: string, after: string, className?: string | null, dataPrefix?: string | null, atomicTags?: string | null): string;
 
@@ -38,7 +39,8 @@ declare namespace diff {
 
     /**
      * Thrown by `diff` when a start tag in either document carries an attribute the diff adds
-     * itself (`data-diff-node`, `data-diff-deleted-id`, or the call's operation index attribute).
+     * itself (`data-diff-node`, `data-diff-doctype`, an attribute beginning with
+     * `data-diff-deleted-`, or the call's operation index attribute).
      * A `TypeError`, so code that catches `TypeError` still catches it.
      */
     class ReservedAttributeError extends TypeError {
@@ -60,9 +62,10 @@ declare namespace diff {
         /**
          * The value tokens are compared by: tokens with equal keys are the same. For text,
          * character references are decoded (`&copy;` and `©` are equal), comments are left out
-         * and runs of HTML whitespace are one space (a non-breaking space stays itself); inside
-         * `pre` and `listing` whitespace is kept as written. Tags and whole elements have keys
-         * described in the README (a link's `href` and content, an image's `src`, …).
+         * and runs of HTML whitespace and non-breaking spaces are one space; inside `pre` and
+         * `listing` whitespace is kept as written (a non-breaking space as a space). Tags and
+         * whole elements have keys described in the README (a link's `href` and content, an
+         * image's `src` and `srcset`, …).
          */
         key: string;
         /**
@@ -86,7 +89,9 @@ declare namespace diff {
         preformatted?: true;
         /**
          * Present, and `true`, on an end tag that HTML implies where the document leaves it out
-         * (an `li` ended by the next `li` or by `</ul>`, a `p` ended by a `div`, …). Its `string`
+         * (an `li` ended by the next `li` or by `</ul>`, a `p` ended by a `div`, any element left
+         * open when an enclosing element or the input ends, a formatting element where the
+         * parser stops reopening it). Its `string`
          * is `''`, so the tokens' strings still join to the document, and its `key` is that of
          * the written end tag (`</li>`).
          */

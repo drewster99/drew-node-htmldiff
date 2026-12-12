@@ -513,6 +513,9 @@ describe('Review fixes, Phase 8C: matching', function(){
     });
 
     describe('both documents can be rebuilt from the diff', function(){
+        // Not a timing test: the limit only keeps mocha from stopping these on a loaded machine
+        // (load averages near 200 were seen while the parse5 checks were added in 9B).
+        this.timeout(60000);
         it('should rebuild both sides of prose with every 10th paragraph replaced', function(){
             var input = everyTenthParagraphReplaced(200, 600, 2);
             expectBothSidesRebuilt(input.before, input.after, null);

@@ -169,8 +169,11 @@ describe('renderOperations', function(){
 
             res = cut(before, after);
 
+            // 9B.6: a deleted iframe is made inert (it kept loading inside a <del>).
             expect(res).to.equal(
-                    '<del data-operation-index="0">old<iframe src="source.html"></iframe></del>' +
+                    '<del data-operation-index="0">old</del>' +
+                    '<template data-diff-node="del" data-operation-index="0">' +
+                    '<iframe src="source.html"></iframe></template>' +
                     '<ins data-operation-index="0">new</ins> text');
         });
     });

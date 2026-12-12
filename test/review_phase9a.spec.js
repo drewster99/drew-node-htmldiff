@@ -229,8 +229,12 @@ describe('Review phase 9A', function(){
             var output = expectDomProjections('<svg><style>.x{}</style><g></g></svg>',
                 '<svg><g></g></svg>', {atomicTags: 'z'});
             expect(structure.nestingErrors(output)).to.eql([]);
-            expect(output).to.equal('<svg><template data-diff-node="del" ' +
-                'data-operation-index="1"><style>.x{}</style></template><g></g></svg>');
+            // Since 9B.6 the template is inside a foreignObject: in svg content `<template>` is
+            // an svg element, not inert.
+            expect(output).to.equal('<svg><foreignObject data-diff-node="del" ' +
+                'data-operation-index="1"><template data-diff-node="del" ' +
+                'data-operation-index="1"><style>.x{}</style></template></foreignObject>' +
+                '<g></g></svg>');
         });
 
         it('should treat svg desc and title as integration points', function(){
@@ -274,11 +278,14 @@ describe('Review phase 9A', function(){
         it('should apply HTML end tag rules and implied ends inside a foreignObject', function(){
             var tokens = diff.htmlToTokens('<svg><foreignObject><p>a<p>b</foreignObject></svg>',
                 'z');
+            // Since 9B: `</foreignObject>` and `</svg>` arrive while a p (an HTML element) is the
+            // current node, so the HTML rules apply and ignore them (p is special); the p, the
+            // foreignObject and the svg end at the end of the input (parse5 agrees).
             expect(tokens.filter(function(token){
                 return token.implied;
             }).map(function(token){
                 return token.key;
-            })).to.eql(['</p>', '</p>']);
+            })).to.eql(['</p>', '</p>', '</foreignobject>', '</svg>']);
             expectDomProjections('<svg><foreignObject><p>a<p>b</foreignObject></svg>',
                 '<svg><foreignObject><p>b</foreignObject></svg>', {atomicTags: 'z'});
         });
@@ -289,6 +296,8 @@ describe('Review phase 9A', function(){
         });
 
         it('should scan namespaces and script states in linear time', function(){
+            // Growth-ratio based; the time limit only keeps mocha from stopping a slow machine.
+            this.timeout(60000);
             var piece = '<svg><foreignObject><textarea>x</textarea><p>y</p></foreignObject>' +
                 '<g><style>a</style></g></svg><script><!--<script></script>x--></script>' +
                 '<math><mi><b>z</b></mi></math>';
@@ -348,14 +357,14 @@ describe('Review phase 9A', function(){
                 .to.equal('<pre>x</pre><p>a\nb</p>');
         });
 
-        it('should compare a non-breaking space and a space as different (C3-8)', function(){
-            var output = expectDomProjections('<p>A B</p>', '<p>A\u00A0B</p>');
-            expect(output).to.equal('<p>A<ins data-operation-index="1">\u00A0</ins>B</p>');
-            output = expectDomProjections('<p>A\u00A0B</p>', '<p>A B</p>');
-            // The inserted space alone collapses, so it is shown unmarked (5.1).
-            expect(output).to.equal('<p>A<del data-operation-index="1">\u00A0</del> B</p>');
-            output = expectDomProjections('<p>A B</p>', '<p>A&nbsp;B</p>');
-            expect(hasMarker(output)).to.equal(true);
+        // Reversed by 9B.9 (Andrew, 2026-12-11): a non-breaking space and a space compare
+        // equal; a swap alone shows no marker and the after spelling is kept.
+        it('should compare a non-breaking space and a space as equal (9B.9)', function(){
+            expect(expectDomProjections('<p>A B</p>', '<p>A\u00A0B</p>'))
+                .to.equal('<p>A\u00A0B</p>');
+            expect(expectDomProjections('<p>A\u00A0B</p>', '<p>A B</p>')).to.equal('<p>A B</p>');
+            expect(hasMarker(expectDomProjections('<p>A B</p>', '<p>A&nbsp;B</p>')))
+                .to.equal(false);
         });
 
         it('should compare &nbsp; and a literal non-breaking space as equal', function(){
@@ -481,13 +490,16 @@ describe('Review phase 9A', function(){
     });
 
     describe('parse5 projections of existing property inputs', function(){
-        it('should hold for every matching baseline case modeled as HTML, both directions',
+        // Since 9B every pair outside the documented remainder (dom.outsideModel; was:
+        // dom.modeledAsHtml, which left out every input not properly nested).
+        it('should hold for every matching baseline case inside the model, both directions',
             function(){
                 var cases = require('./fixtures/matching_baseline.json');
                 cases.forEach(function(testCase){
                     [[testCase.before, testCase.after], [testCase.after, testCase.before]]
                         .filter(function(pair){
-                            return dom.modeledAsHtml(pair[0]) && dom.modeledAsHtml(pair[1]);
+                            return !dom.outsideModel(pair[0], testCase.atomicTags) &&
+                                !dom.outsideModel(pair[1], testCase.atomicTags);
                         })
                         .forEach(function(pair){
                             var output = diff(pair[0], pair[1], null, null, testCase.atomicTags);

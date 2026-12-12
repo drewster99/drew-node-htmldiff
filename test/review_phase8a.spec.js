@@ -176,8 +176,8 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
                 var after = '<' + name + '>New name</' + name + '>';
 
                 expect(strings(before, 'svg')).to.eql([before]);
-                // Since 8B.1 a deleted script or style is inert.
-                var deleted = name === 'style' || name === 'script' ?
+                // Since 8B.1 a deleted script or style is inert, since 9B.6 an iframe too.
+                var deleted = name === 'style' || name === 'script' || name === 'iframe' ?
                     '<template data-diff-node="del" data-operation-index="0">' + before +
                     '</template>' : del(0, before);
                 expect(diff(before, after, null, null, 'svg'))
@@ -204,10 +204,11 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             var after = '<a href=x><script>s="</a>"; new()</script></a> z';
 
             expect(strings(before)).to.eql(['<a href=x><script>s="</a>"; old()</script></a>', ' ', 'z']);
-            // Since 8B.1 a deleted link holding a script is inert.
+            // Since 8B.1 a deleted link holding a script is inert; since 9B.6 only the script
+            // is, and the link still shows.
             expect(diff(before, after)).to.equal(
-                '<template data-diff-node="del" data-operation-index="0">' +
-                '<a href=x><script>s="</a>"; old()</script></a></template>' +
+                del(0, '<a href=x><template data-diff-node="del" data-operation-index="0">' +
+                '<script>s="</a>"; old()</script></template></a>') +
                 ins(0, '<a href=x><script>s="</a>"; new()</script></a>') + ' z');
             expect(strings('<a href=x><textarea></a> old</textarea></a> z'))
                 .to.eql(['<a href=x><textarea></a> old</textarea></a>', ' ', 'z']);
@@ -254,7 +255,9 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
         it('should read a CDATA section in svg content (K2-5)', function(){
             expect(strings('<svg><![CDATA[ a > b ]]></svg>', 'a'))
                 .to.eql(['<svg>', '<![CDATA[ a > b ]]>', '</svg>']);
-            expect(strings('<svg><![CDATA[ a > b', 'a')).to.eql(['<svg>', '<![CDATA[ a > b']);
+            // 9B.2: the svg ends before the unterminated last token (an implied end, '').
+            expect(strings('<svg><![CDATA[ a > b', 'a')).to.eql(['<svg>', '',
+                '<![CDATA[ a > b']);
             expect(strings('<svg><![CDATA[ </svg> ]]></svg> x'))
                 .to.eql(['<svg><![CDATA[ </svg> ]]></svg>', ' ', 'x']);
         });
@@ -289,7 +292,9 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             expect(key('<a hreF="x">t</a>')).to.equal(key('<a href="x">t</a>'));
             // U+212A KELVIN SIGN lower-cases to "k" in Unicode, but is not an ASCII letter.
             expect(key('<a\u212A>')).to.not.equal(key('<ak>'));
-            expect(strings('<a\u212A>x</ak> y', 'ak')).to.eql(['<a\u212A>', 'x', '</ak>', ' ', 'y']);
+            // 9B.2: the unclosed a\u212A element ends at the end of the input ('').
+            expect(strings('<a\u212A>x</ak> y', 'ak')).to.eql(['<a\u212A>', 'x', '</ak>', ' ', 'y',
+                '']);
         });
     });
 

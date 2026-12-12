@@ -79,8 +79,14 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
             var icon = '<svg><style>circle{fill:red}</style><circle r=1></circle></svg>';
             var link = '<a href=x>t<script>s()</script></a>';
 
-            expect(diff('<p>a</p>' + icon, '<p>a</p>')).to.equal('<p>a</p>' + inert(1, icon));
-            expect(diff('<p>a</p>' + link, '<p>a</p>')).to.equal('<p>a</p>' + inert(1, link));
+            // Since 9B.6 only the active descendant is inert (in svg inside a foreignObject,
+            // where a template is an HTML template); the rest still shows.
+            expect(diff('<p>a</p>' + icon, '<p>a</p>')).to.equal('<p>a</p>' + del(1,
+                '<svg><foreignObject' + marked('del', 1) + '>' +
+                inert(1, '<style>circle{fill:red}</style>') + '</foreignObject>' +
+                '<circle r=1></circle></svg>'));
+            expect(diff('<p>a</p>' + link, '<p>a</p>')).to.equal('<p>a</p>' + del(1,
+                '<a href=x>t' + inert(1, '<script>s()</script>') + '</a>'));
         });
 
         it('should leave inserted active elements active', function(){
@@ -175,7 +181,8 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
             var before = '<iframe src=blank srcdoc=one></iframe>';
             var after = '<iframe src=blank srcdoc=two></iframe>';
 
-            expect(diff(before, after)).to.equal(del(0, before) + ins(0, after));
+            // Since 9B.6 the deleted iframe is inert.
+            expect(diff(before, after)).to.equal(inert(0, before) + ins(0, after));
         });
 
         it('should compare an object\'s fallback content (C2-6)', function(){
@@ -214,12 +221,14 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
 
         it('should end an item at the next item', function(){
             expect(diff('<ul><li>A<li>B<li>C</ul>', '<ul><li>A<li>C</ul>')).to.equal(
-                '<ul><li>A<li' + marked('del', 1) + '>' + del(1, 'B') + '</li><li>C</ul>');
+                // Since 9B.3 the implied </li> before the change is written out.
+                '<ul><li>A</li><li' + marked('del', 1) + '>' + del(1, 'B') + '</li><li>C</ul>');
         });
 
         it('should end a paragraph at a block start tag or its parent\'s end', function(){
             expect(diff('<div><p>a<p>b</div>', '<div><p>a</div>')).to.equal(
-                '<div><p>a<p' + marked('del', 1) + '>' + del(1, 'b') + '</p></div>');
+                // Since 9B.3 the implied </p> before the change is written out.
+                '<div><p>a</p><p' + marked('del', 1) + '>' + del(1, 'b') + '</p></div>');
             expect(strings('<p>a<div>b</div>')).to.eql(['<p>', 'a', '', '<div>', 'b', '</div>']);
             expect(strings('<p>a<hr>')).to.eql(['<p>', 'a', '', '<hr>']);
             expect(strings('<p>a<span>b</span>')).to.eql(['<p>', 'a', '<span>', 'b', '</span>', '']);
@@ -228,9 +237,13 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
         it('should not end a paragraph whose parent keeps it open', function(){
             var tokens = diff.htmlToTokens('<x-y><p>a</x-y>');
 
-            expect(tokens.some(function(token){
+            // Since 9B.2: </x-y> stops at the open p (a special element) and is ignored, as
+            // the HTML parser does; the p and the x-y end at the end of the input.
+            expect(tokens.filter(function(token){
                 return token.implied;
-            })).to.equal(false);
+            }).map(function(token){
+                return token.key;
+            })).to.eql(['</p>', '</x-y>']);
             expect(nestingErrors('<x-y><p>a</x-y>')).to.have.length(1);
         });
 
@@ -358,8 +371,12 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
                 expect(key(spaced), name).not.to.equal(key(single));
                 // A deleted script or style is inert (8B.1).
                 var deleted = name === 'xmp' ? del(1, spaced) : inert(1, spaced);
+                // Since 9B.3: an xmp ends an open p (HTML), and the implied </p> before the
+                // change is written out; the final </p> then makes an empty p, as in the
+                // documents.
                 expect(diff('<p>' + spaced + '</p>', '<p>' + single + '</p>', null, null, 'a'), name)
-                    .to.equal('<p>' + deleted + ins(1, single) + '</p>');
+                    .to.equal('<p>' + (name === 'xmp' ? '</p>' : '') + deleted + ins(1, single) +
+                        '</p>');
             });
         });
 
