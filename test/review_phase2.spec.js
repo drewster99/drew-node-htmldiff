@@ -211,8 +211,9 @@ describe('Review fixes, Phase 2: tokenizer', function(){
 
         it('should not insert diff markup inside a CDATA section', function(){
             expect(diff('<svg><![CDATA[ a > b ]]></svg>', '<svg><![CDATA[ a > c ]]></svg>', null,
-                null, 'a')).to.equal('<svg><del data-operation-index="1"><![CDATA[ a > b ]]></del>' +
-                '<ins data-operation-index="1"><![CDATA[ a > c ]]></ins></svg>');
+                // Phase 10 (A4-7, B4-1): a change in svg content shows the whole svg, old and new.
+                null, 'a')).to.equal('<del data-operation-index="0"><svg><![CDATA[ a > b ]]></svg>' +
+                '</del><ins data-operation-index="0"><svg><![CDATA[ a > c ]]></svg></ins>');
         });
 
         it('should run an unterminated CDATA section or bogus comment to the end of input', function(){
@@ -231,7 +232,7 @@ describe('Review fixes, Phase 2: tokenizer', function(){
 
         it('should show a content change as a whole-element change', function(){
             expect(diff('<textarea>one two</textarea>', '<textarea>one three</textarea>'))
-                .to.equal('<del data-operation-index="0"><textarea>one two</textarea></del>' +
+                .to.equal('<del data-operation-index="0"><textarea disabled>one two</textarea></del>' +
                     '<ins data-operation-index="0"><textarea>one three</textarea></ins>');
         });
 

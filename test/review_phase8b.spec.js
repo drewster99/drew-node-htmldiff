@@ -252,7 +252,8 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
                 return token.implied;
             }).map(function(token){
                 return token.key;
-            })).to.eql(['</td>', '</td>', '</tr>', '</td>', '</tr>']);
+            // Phase 10 (A4-9): and the tbody the parser implies around the rows.
+            })).to.eql(['</td>', '</td>', '</tr>', '</td>', '</tr>', '</tbody>']);
             expect(strings('<dl><dt>a<dd>b<dt>c</dl>'))
                 .to.eql(['<dl>', '<dt>', 'a', '', '<dd>', 'b', '', '<dt>', 'c', '', '</dl>']);
             expect(strings('<select><optgroup><option>a<optgroup><option>b</select>')).to.eql([
@@ -279,7 +280,20 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
                 '<dl><dt>a<dd>b<dt>c</dl>', '<ruby>a<rt>b<rp>c</ruby>', '<p>a<hr>b']
                 .forEach(function(html){
                     expect(nestingErrors(html), html).to.eql([]);
+                    // Phase 10 (A4-9): the helper does not model the elements the parser implies
+                    // around table parts (a tbody around rows written in a table); their implied
+                    // start and end tokens are left out.
+                    var impliedOpen = [];
                     var explicit = diff.htmlToTokens(html).map(function(token){
+                        if (token.impliedStart){
+                            impliedOpen.push(token.key);
+                            return '';
+                        }
+                        if (token.implied && impliedOpen.length &&
+                                impliedOpen[impliedOpen.length - 1] === '<' + token.key.slice(2)){
+                            impliedOpen.pop();
+                            return '';
+                        }
                         return token.implied ? token.key : token.string;
                     }).join('');
                     expect(explicit, html).to.equal(structure.explicitEndTags(html));
@@ -306,7 +320,8 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
                 '<p><svg><g><circle r="1"/></g></svg></p>', null, null, 'a');
 
             expect(nestingErrors(output)).to.eql([]);
-            expect(output).to.contain(ins(1, '<circle r="1"/>'));
+            // Phase 10 (A4-7, B4-1): a change in svg content shows the whole svg, old and new.
+            expect(output).to.contain('<svg><g><circle r="1"/></g></svg></ins>');
         });
     });
 
@@ -353,7 +368,8 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
     describe('8B.7 whitespace-sensitive content compares raw', function(){
         it('should show a whitespace change in a textarea (A2-9, B2-10)', function(){
             expect(diff('<textarea>A B</textarea>', '<textarea>A  B</textarea>')).to.equal(
-                del(0, '<textarea>A B</textarea>') + ins(0, '<textarea>A  B</textarea>'));
+                // Phase 10 (A4-10): a deleted textarea is disabled.
+                del(0, '<textarea disabled>A B</textarea>') + ins(0, '<textarea>A  B</textarea>'));
             expect(key('<textarea>a\n\nb</textarea>')).not.to.equal(key('<textarea>a b</textarea>'));
         });
 

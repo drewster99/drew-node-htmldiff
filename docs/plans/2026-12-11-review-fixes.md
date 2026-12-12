@@ -1026,3 +1026,75 @@ lines (internals not declared).
   the 8D race test creates the output first (only an existing output is opened, which is where
   the swap is made; the swap at the rename is a new 9D test); finding labels in comments and
   test names of Phases 8A–9C renamed (9D.7).
+
+## Phase 10 — Fourth review (Review 4: A4 = first reviewer, B4 = second reviewer), 2026-12-11
+
+Reports: A4 and B4 (kept outside the repository), both of `23f0c37`. A4 ran 11,000 seeded
+differential comparisons with parse5 and found two High and ten Medium findings from targeted
+inputs; B4 ran about 13,000 randomized diffs and found three Medium findings and one Low. Row
+10.15 was added during the phase (Andrew, 2026-12-11). All are fixed.
+
+| # | Finding | Fix |
+|---|---|---|
+| 10.1 | (High) `<pre>&#10;old</pre>` → `<p>new</p>`: the pre start tag's token `<pre>&#10;` was not read as a tag, so the deleted pre lost its end tag and the new paragraph went inside the deletion (A4-1) | `readTag` reads a pre/listing start tag followed by the dropped newline in any spelling (the tree builder drops an LF reference too, 9B) |
+| 10.2 | (High) CLI output through a symbolic link: `out` → `alias/../report`, `alias` → `real/sub`: `report` overwritten, `real/report` untouched, exit 0 (A4-2) | Resolve as the OS does: `realpath(3)` (`fs.realpathSync.native`) of an existing destination; for a missing one or a dangling link, the real path of its directory, and a link's target read relative to the link's directory without lexical `..` resolution; test with the reviewer's layout |
+| 10.3 | A change spanning html/head/body: the root kept the deleted `lang`, the new title went into the body (A4-3) | html/head/body tags pair with nothing (the parser always makes the elements): a deleted one is left out, the output's root/head/body attributes are the after document's; deleted body content is held back until the after document's head ends; `test/helpers/dom.js` compares html/head/body (attributes, head content) exactly on the after side |
+| 10.4 | A byte order mark before the doctype: the doctype dropped, output in quirks mode; a mark on one side only marked as a change (A4-4, B4-2) | A leading U+FEFF is left out of both documents and the output begins with the after document's; CLI consistent (it passes the mark through) |
+| 10.5 | An XML prolog or other bogus comment before the doctype: the doctype dropped (B4-2) | `leadingDoctypeIndex` skips whitespace and bogus comments, as the initial insertion mode does |
+| 10.6 | `<pre><!--c-->\nA</pre>`: removing the comment exposed the newline to the pre rule, showing "A" for "\nA" (A4-5) | Comments right after a pre/listing start tag that a newline follows stay in the start tag's token; `contentKey` keeps that newline |
+| 10.7 | `<textarea>&#13;A</textarea>` equal to `<textarea>A</textarea>` (A4-6) | Line endings normalized in source before references are decoded; only a leading LF is dropped |
+| 10.8 | Changes inside svg/MathML content wrapped in `<del>`/`<ins>` that parse as foreign elements and render nothing (A4-7, B4-1) | `readStructure` records the outermost svg/math element of each token in foreign content (`foreignContainers`); balancing widens a change to it; it is rendered whole in HTML `<del>`/`<ins>`, deactivated when deleted. Integration-point content stays HTML |
+| 10.9 | Template content read without its table context: a deleted template row lost its row and cell (A4-8) | Table parts in a template whose open content is table parts are read as the template's table content |
+| 10.10 | Implied tbody: deleting the only row left an unmarked tbody (A4-9) | Implied start tokens (`impliedStart`) for the tbody of rows, the tr of cells and the colgroup of a col written directly in their parent; written out marked when their element is whole in a change; README Known behaviour updated |
+| 10.11 | Deleted form controls still submit their old values (A4-10) | `disabled` added to deleted input/select/textarea/button/fieldset (an existing one renamed `data-diff-deleted-disabled`), also inside deleted atomic elements |
+| 10.12 | A deleted picture source is chosen over its replacement (A4-11) | `src`, `srcset`, `media`, `type` of a deleted source renamed `data-diff-deleted-*` |
+| 10.13 | Consecutive kept comments tokenize in quadratic time (A4-12) | A kept comment is appended to the joining token's string; its key is unchanged by construction |
+| 10.14 | CR LF vs LF marks textareas, styles, svg, srcset, srcdoc…; reindented svg/math/video replaced whole (B4-3) | Every key normalizes `\r\n?` → `\n` first; svg/math/(atomic) video keyed like other atomic content (start tag as written without data-uuid, content through `contentKey`) |
+| 10.15 | (added) A space ↔ nbsp swap in svg/MathML (and HTML in a foreignObject) marks the whole element, against 9B.9 | Follows from 10.14's `contentKey` keys |
+| 10.16 | (Low) A stray `</template>` in deleted markup closed the inert template early; a script after it ran (B4) | `inertMarkup` drops end tags that would close the inert template (none opened inside the markup) and closes templates the markup leaves open |
+
+Result: 10.1–10.16 are done. Tests: `test/review_phase10.spec.js` (56 cases); against
+`23f0c37` (library, README and a CLI built from it) 44 failed; the 12 that passed pin behaviour
+the fixes must keep (a pre with a literal dropped newline, a textarea's leading newline in every
+spelling, unchanged or inserted controls left enabled, an implied row group unmarked when only
+some rows change, HTML markers inside integration points, a written template inside deleted
+content, …). Each case is also checked with parse5 (`test/helpers/dom.js`), both directions.
+- 10.1/10.6: `preformattedStartTagTailLength` (dropped newline, else comments followed by one);
+  `readTag` accepts either tail. A scratch fuzz found `<pre><!--c-->&#10;a</pre>` → `<p>a</p>`
+  losing its `</pre>` in an intermediate version (the token held only the comments); pinned.
+- 10.2: `resolvedOutputPath` in `htmldiff-cli.ts`; the temporary file sits in the resolved
+  (canonical) directory.
+- 10.3 (decisions): deleted root/head/body attributes are not recorded (attribute-only changes
+  show no marker, as elsewhere; documented); deleted body content before the after document's
+  head content is shown after the head, a before-side ordering loss (documented, and the spec
+  checks that case's after side only). A scratch fuzz of random documents (doctype, html, head,
+  head content, body, body content; 15,000 diffs): after-side failures 1,287 of 3,000 before,
+  0 after; no before-side failure.
+- 10.4 (decision): the mark is stripped in `diff`, not only in the CLI, so the API and the CLI
+  agree; identical inputs still return the input unchanged.
+- 10.8: a deleted outermost svg goes through `deactivatedMarkup` (ids, handlers, svg style and
+  script inert). Default options are unaffected (svg and math are atomic); this applies with a
+  custom atomic list or an unclosed svg.
+- 10.10: implied starts are tokens of no text read as start tags; `withImpliedEndTokens`
+  inserts them after the implied ends at the same position. Not in a template (its mode needs
+  no row group). Remainder (README): a template whose deleted and inserted content are table
+  parts of different levels.
+- 10.11/10.12: `renamedDeletedAttributes` takes the start tag (name and attributes); a token
+  deactivated whole is not renamed twice.
+- 10.14 (decision): collapse whitespace in svg/math/video like other atomic content, rather
+  than keying them by structure; tags inside still count as written.
+- 10.16: `withoutStrayTemplateEndTags`, reading the markup as the template's content is read
+  (HTML content, raw text skipped, a foreign `template` closed by its own end tag).
+- Existing tests changed to pin the more correct behaviour (standing permission): Phase 2, 8A,
+  8B, 9A and the README example: a deleted textarea is `<textarea disabled>`; Phase 2 CDATA in
+  svg, Phase 8B self-closing circle, Phase 9A deleted svg style: the whole svg old and new;
+  Phase 8B optional end tags list `</tbody>`, and the comparison with the helper's model leaves
+  out implied table starts and their ends; Phase 9D Known behaviour phrase `tbody` → `template`.
+  Helpers: `dom.js` (after side compares html/head/body, ignores `data-diff-doctype`),
+  `structure.js` (the before side drops the added `disabled` of a deleted control).
+- Real data: DPLA v1 → v2 `del 23 wifi dels 11`, 524 ms. All snapshot pairs (66 documents):
+  66 outputs byte-identical to `23f0c37`, all 66 pass the parse5 checks (with the stricter
+  after side). `npm run testsample` output identical.
+- Scratch fuzz of the new constructs (svg/MathML with a custom atomic list, tables with direct
+  rows, templates, forms, pre with comments, pictures, CR LF; 12,000 diffs): 0 failures; the old
+  library failed 957 of 4,000 (after side).

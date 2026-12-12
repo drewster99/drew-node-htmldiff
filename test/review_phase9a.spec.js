@@ -25,13 +25,13 @@ describe('Review phase 9A', function(){
             var output = expectDomProjections('<p>x</p><textarea>old text',
                 '<p>x</p><textarea>new text');
             expect(output).to.equal('<p>x</p>' +
-                '<del data-operation-index="1"><textarea>old text</textarea></del>' +
+                '<del data-operation-index="1"><textarea disabled>old text</textarea></del>' +
                 '<ins data-operation-index="1"><textarea>new text</textarea></ins>');
         });
 
         it('should mark a changed unclosed textarea alone (A3-3)', function(){
             var output = expectDomProjections('<textarea>old', '<textarea>new');
-            expect(output).to.equal('<del data-operation-index="0"><textarea>old</textarea></del>' +
+            expect(output).to.equal('<del data-operation-index="0"><textarea disabled>old</textarea></del>' +
                 '<ins data-operation-index="0"><textarea>new</textarea></ins>');
         });
 
@@ -75,7 +75,7 @@ describe('Review phase 9A', function(){
             // </textarea> after the open quote would put the rest of the diff in the quote.
             var output = expectDomProjections('<textarea>old</textarea title="x',
                 '<textarea>new</textarea title="x');
-            expect(output).to.equal('<del data-operation-index="0"><textarea>old</textarea></del>' +
+            expect(output).to.equal('<del data-operation-index="0"><textarea disabled>old</textarea></del>' +
                 '<ins data-operation-index="0"><textarea>new</textarea></ins>' +
                 '</textarea title="x');
         });
@@ -230,11 +230,12 @@ describe('Review phase 9A', function(){
                 '<svg><g></g></svg>', {atomicTags: 'z'});
             expect(structure.nestingErrors(output)).to.eql([]);
             // Since 9B.6 the template is inside a foreignObject: in svg content `<template>` is
-            // an svg element, not inert.
-            expect(output).to.equal('<svg><foreignObject data-diff-node="del" ' +
-                'data-operation-index="1"><template data-diff-node="del" ' +
-                'data-operation-index="1"><style>.x{}</style></template></foreignObject>' +
-                '<g></g></svg>');
+            // an svg element, not inert. Since Phase 10 (A4-7, B4-1) a change in svg content
+            // shows the whole svg, old and new.
+            expect(output).to.equal('<del data-operation-index="0"><svg><foreignObject ' +
+                'data-diff-node="del" data-operation-index="0"><template data-diff-node="del" ' +
+                'data-operation-index="0"><style>.x{}</style></template></foreignObject>' +
+                '<g></g></svg></del><ins data-operation-index="0"><svg><g></g></svg></ins>');
         });
 
         it('should treat svg desc and title as integration points', function(){

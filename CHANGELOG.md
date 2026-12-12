@@ -83,6 +83,21 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
 - The internal stages `findMatchingBlocks`, `calculateOperations` and `renderOperations` moved
   from `diff` to `diff._internal`, which is not part of the supported API (not in the typings).
 - Requires Node.js 10.5 or later (bigint `fstat` in the command line interface).
+- A document's html, head and body tags pair with nothing: the output's root, head and body
+  attributes are the new document's, and new head content stays in the head.
+- A leading byte order mark is not content (left out of both documents; the output begins with
+  the new document's). A doctype after bogus comments (an XML prolog) still counts.
+- A change inside svg or MathML content (outside integration points) shows the whole old and
+  new svg or math element in HTML `<del>`/`<ins>`.
+- `htmlToTokens` includes a token with no text (`impliedStart: true`) for the tbody, tr or
+  colgroup HTML implies around table parts written directly in their parent; a row group whose
+  rows are all deleted is marked.
+- Deleted `input`, `select`, `textarea`, `button` and `fieldset` get `disabled` (an existing one
+  becomes `data-diff-deleted-disabled`); a deleted `source` has `src`, `srcset`, `media` and
+  `type` renamed `data-diff-deleted-…`.
+- Line endings never count (CR LF, CR and LF are equal in every key); `svg`, `math` and atomic
+  `video` are compared like other atomic content (whitespace runs and non-breaking spaces as
+  one space).
 
 ### Fixed
 
@@ -133,7 +148,12 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
   the opened output with the opened inputs, and the diff reaches the output name only by a
   rename, so a link made during the run cannot redirect the write onto an input; a failed write
   leaves the previous output intact and removes its temporary file; `--version` and the usage
-  read the version from `package.json`.
+  read the version from `package.json`; a symbolic link output is resolved as the operating
+  system resolves it (a link before a following `..`), so an unrelated file is never replaced.
+- A newline after `<pre>` written as `&#10;`, or after a comment that follows `<pre>`, keeps the
+  pre's structure and text; a `&#13;` in a textarea is a change; a stray `</template>` in
+  deleted markup cannot end its inert template; a run of kept comments tokenizes in linear
+  time; table parts in a `template` keep their rows and cells.
 
 ### Packaging
 

@@ -325,6 +325,8 @@ function readable(html, atomicTags){
     }).join('');
 }
 
+// The controls a deleted copy of which the diff disables (Phase 10, A4-10).
+var SUBMITTING_CONTROL_NAMES = ['input', 'select', 'textarea', 'button', 'fieldset'];
 var INERT_HOLDER_START = /^<(foreignObject|mtext) data-diff-node="del" data-operation-index="\d+">/;
 var INERT_TEMPLATE_START = /^<template data-diff-node="del" data-operation-index="\d+">/;
 
@@ -377,7 +379,12 @@ function restoredDeletedMarkup(string){
             var tag = ELEMENT_TAG.exec(part);
             var read = readTagAttributes(part, tag[0].length);
             var end = read ? read.end : part.length;
-            part = part.slice(0, end).replace(/(\s)data-diff-deleted-(?=[^\s=\/>])/g, '$1') +
+            var startTag = part.slice(0, end);
+            if (SUBMITTING_CONTROL_NAMES.indexOf(asciiLowerCase(tag[2])) !== -1){
+                // Phase 10 (A4-10): the `disabled` the diff adds last to a deleted control.
+                startTag = startTag.replace(/ disabled(\/?>)$/, '$1');
+            }
+            part = startTag.replace(/(\s)data-diff-deleted-(?=[^\s=\/>])/g, '$1') +
                 part.slice(end);
         }
         parts.push(part);
@@ -409,6 +416,8 @@ function reconstruct(output, side, atomicTags){
     // Depths at which an unwrapped template's end tag is to be dropped.
     var unwrappedTemplates = [];
     var templateDepth = 0;
+    // Whether the strings read are inside a kept <del> marker (deleted content, before side).
+    var inDeletedRun = false;
     for (var i = 0; i < strings.length; i++){
         var string = strings[i];
         var marker = INSERTED_OR_DELETED_TEXT.exec(string);
@@ -417,10 +426,13 @@ function reconstruct(output, side, atomicTags){
                 do {
                     i++;
                 } while (i < strings.length && !END_OF_INSERTED_OR_DELETED_TEXT.test(strings[i]));
+            } else {
+                inDeletedRun = marker[1] === 'del';
             }
             continue;
         }
         if (END_OF_INSERTED_OR_DELETED_TEXT.test(string)){
+            inDeletedRun = false;
             continue;
         }
         var tag = ELEMENT_TAG.exec(string);
@@ -475,7 +487,8 @@ function reconstruct(output, side, atomicTags){
             string = string.slice(0, leadingTagEnd).replace(CHANGED_ELEMENT, '') +
                 string.slice(leadingTagEnd);
         }
-        if (side === 'before' && tag && tag[1] !== '/' && string.indexOf('data-diff-') !== -1){
+        if (side === 'before' && tag && tag[1] !== '/' && (string.indexOf('data-diff-') !== -1 ||
+                inDeletedRun || (changed && changed[1] === 'del'))){
             string = restoredDeletedMarkup(string);
         }
         kept.push(string);

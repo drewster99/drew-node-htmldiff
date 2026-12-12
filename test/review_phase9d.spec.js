@@ -368,7 +368,9 @@ describe('Review fixes, Phase 9D: CLI, API, packaging, docs', function(){
         it('should list the documented remainder under Known behaviour', function(){
             var known = /## Known behaviour\n([\s\S]*?)\n## /.exec(readme)[1];
 
-            ['foster parenting', 'tbody', 'breakout', 'atomic element', 'select', 'quirks mode',
+            // Phase 10 (A4-9): the implied tbody left the remainder; a template mixing table
+            // levels joined it.
+            ['foster parenting', 'template', 'breakout', 'atomic element', 'select', 'quirks mode',
                 'ignores', 'reopen', 'quadratic'].forEach(function(phrase){
                 expect(known, phrase).to.contain(phrase);
             });

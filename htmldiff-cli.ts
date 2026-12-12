@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync, writeSync, BigIntStats } from "fs";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync, BigIntStats } from "fs";
 import { randomBytes } from "crypto";
-import { basename, dirname, join, resolve } from "path";
+import { basename, dirname, isAbsolute, join, sep } from "path";
 import { TextDecoder } from "util";
 import diffHTML from "./js/htmldiff";
 
@@ -78,6 +78,7 @@ beforeFile:
 
 afterFile:
   An HTML input file, based on beforeFile but with changes, in UTF-8.
+  A byte order mark is not content: the output begins with afterFile's.
 
 diffedFile:
   Name of the diffed HTML output file: the after document with the
@@ -88,8 +89,9 @@ diffedFile:
   the diff goes to a temporary file in the same directory, which is then
   renamed over diffedFile, keeping its permissions; if anything fails, the
   previous file is left as it was. The directory must be writable. If
-  diffedFile is a symbolic link, the link stays and the file it points to
-  is replaced. Other hard links to a replaced file keep the old content.
+  diffedFile is a symbolic link, the link stays and the file it reaches is
+  replaced (links and ".." resolved in order, as the system resolves the
+  name). Other hard links to a replaced file keep the old content.
   A device such as /dev/null is written directly.
 
 Options:
@@ -119,7 +121,9 @@ Options:
   "iframe,object,math,svg,script,video,head,style,a,textarea".
 
 Output:
-  Changed text and whole elements are wrapped in <ins> and <del>. Where a
+  Changed text and whole elements are wrapped in <ins> and <del>; a change
+  inside svg or MathML content shows the whole old and new svg or math
+  element. Where a
   wrapper would be invalid or moved by the HTML parser, the change is marked
   by an attribute instead:
   - data-diff-node="del" / data-diff-node="ins" on the start tag of a
@@ -136,7 +140,11 @@ Output:
     marked mtext. Inside a deleted element only such parts are inert.
   - data-diff-deleted-id, data-diff-deleted-on..., data-diff-deleted-autoplay
     and data-diff-deleted-autofocus: id, event handler, autoplay and
-    autofocus attributes renamed in every deleted start tag.
+    autofocus attributes renamed in every deleted start tag; in a deleted
+    source, src, srcset, media and type become data-diff-deleted-...
+  - disabled on every deleted input, select, textarea, button and fieldset
+    (a disabled it had becomes data-diff-deleted-disabled).
+  The root, head and body attributes are the after document's.
   An input start tag carrying data-diff-node, data-diff-doctype, an
   attribute beginning with data-diff-deleted- or the operation index
   attribute is refused. The output is not sanitized.
@@ -254,26 +262,48 @@ function readInputFile(name: string): InputFile {
 const maximumSymbolicLinks = 40;
 
 /**
- * The path the output is written to: the output name with symbolic links followed, so that a
- * link stays and the file it points to is replaced. A dangling link gives the path it points to.
- * Exits with code 1 and a message on a failure or too many links.
+ * The path the output is written to: the output name resolved as the operating system resolves
+ * it, so that a link stays and the file it reaches is replaced. Every component is resolved in
+ * order, a symbolic link before a ".." that follows it: `alias/../report`, with `alias` a link
+ * to `real/sub`, is `real/report`, not `report` (A4-2: resolving ".." in the text first replaced
+ * an unrelated file). An existing destination is its real path (realpath(3)). A missing one,
+ * or a dangling link, is looked up in the real path of its directory; a dangling link's target
+ * is read relative to the link's own directory and resolved the same way, so a dangling link
+ * gives the path it reaches. Exits with code 1 and a message on a failure or too many links.
  * @param name The output file name from the command line.
- * @returns The path of the file to replace or create.
+ * @returns The canonical path of the file to replace or create.
  */
 function resolvedOutputPath(name: string): string {
     let path = name;
     for (let links = 0; links <= maximumSymbolicLinks; links += 1) {
         try {
-            if (!lstatSync(path).isSymbolicLink()) {
-                return path;
+            return realpathSync.native(path);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                fail(`Couldn't write file "${name}": ${messageOf(error)}`);
             }
-            path = resolve(dirname(path), readlinkSync(path));
+        }
+        let directory = "";
+        try {
+            directory = realpathSync.native(dirname(path));
+        } catch (error) {
+            fail(`Couldn't write file "${name}": ${messageOf(error)}`);
+        }
+        const last = join(directory, basename(path));
+        let target = "";
+        try {
+            if (!lstatSync(last).isSymbolicLink()) {
+                return last;
+            }
+            target = readlinkSync(last);
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-                return path;
+                return last;
             }
             fail(`Couldn't write file "${name}": ${messageOf(error)}`);
         }
+        // Not joined: join() would resolve a ".." in the target before the links before it.
+        path = isAbsolute(target) ? target : directory + sep + target;
     }
     fail(`Couldn't write file "${name}": more than ${maximumSymbolicLinks} symbolic links`);
 }

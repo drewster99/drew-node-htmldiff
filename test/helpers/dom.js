@@ -30,8 +30,9 @@
 //       is the after document's: kept on both sides, and on the before side the content of
 //       `head` is left out of both the projection and the parsed input.
 //     Inputs with an html, head or body tag or a doctype are parsed as documents (all three
-//     strings then are); others as the content of a body element (see parseHtml). A
-//     document's html, head and body elements are transparent (see TRANSPARENT_ELEMENT_NAMES).
+//     strings then are); others as the content of a body element (see parseHtml). On the
+//     before side a document's html, head and body elements are transparent (see
+//     TRANSPARENT_ELEMENT_NAMES); on the after side they are compared like other elements.
 //     A document's output must have the after document's mode (quirks, limited quirks or no
 //     quirks: the doctype decides it, 9B.4).
 //     The diff's own attributes are removed from kept elements. Comments are left out of every
@@ -49,10 +50,12 @@ var diff = require('../../js/htmldiff');
 
 var HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 var DIFF_NODE_ATTRIBUTE = 'data-diff-node';
-// A document's html, head and body elements are left out of the canonical form (their content is
-// kept, in order): metadata at the start of a document is parsed into the head, and when the diff
-// puts a marker or text first, the same element lands in the body; that is the same content in
-// the same order. Duplicate heads are checked by the specs.
+var DOCTYPE_CHANGE_ATTRIBUTE = 'data-diff-doctype';
+// On the before side (compared without exactness, see the header) a document's html, head and
+// body elements are left out of the canonical form (their content is kept, in order): unchanged
+// content is shown where the after document has it. On the after side they are kept with their
+// attributes (Phase 10, A4-3): the output's root, head and body are the after document's, and
+// its head holds what the after document's head holds.
 var TRANSPARENT_ELEMENT_NAMES = new Set(['html', 'head', 'body']);
 // The marker names counted by check (a), case-insensitively.
 var MARKER_NAMES = /operation-index|data-diff-node|data-diff-deleted-id/gi;
@@ -205,7 +208,8 @@ function canonical(node, how){
         if (insideHead){
             return;
         }
-        if (current.namespaceURI === HTML_NAMESPACE && TRANSPARENT_ELEMENT_NAMES.has(name)){
+        if (!how.exact && current.namespaceURI === HTML_NAMESPACE &&
+                TRANSPARENT_ELEMENT_NAMES.has(name)){
             children.forEach(function(child){
                 visit(child, childInsideHead);
             });
@@ -216,6 +220,7 @@ function canonical(node, how){
         if (how.exact){
             var attributes = (current.attrs || []).filter(function(attribute){
                 return !how.side || (attribute.name !== DIFF_NODE_ATTRIBUTE &&
+                    attribute.name !== DOCTYPE_CHANGE_ATTRIBUTE &&
                     attribute.name !== how.operationIndexAttribute);
             }).map(function(attribute){
                 var attributeName = (attribute.namespace ? attribute.namespace + ':' : '') +

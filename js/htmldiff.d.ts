@@ -59,7 +59,7 @@ declare namespace diff {
          * comments between tokens, which are removed. A comment inside a word (`a<!--x-->b`)
          * stays in that word's `string`, and so does a comment right after a literal `<` or
          * `&` or a character reference without `;` (removing it would join the text into
-         * markup or a different reference). An implied end tag's `string` is `''`.
+         * markup or a different reference). An implied end or start tag's `string` is `''`.
          */
         string: string;
         /**
@@ -99,6 +99,14 @@ declare namespace diff {
          * the written end tag (`</li>`).
          */
         implied?: true;
+        /**
+         * Present, and `true`, on a start tag that HTML implies where the document leaves it
+         * out: the `tbody` around rows written directly in a table, the `tr` around cells
+         * written directly in a row group, the `colgroup` around a `col` written directly in a
+         * table. Its `string` is `''` and its `key` is that of the written start tag
+         * (`<tbody>`).
+         */
+        impliedStart?: true;
     }
 
     /**
@@ -108,7 +116,8 @@ declare namespace diff {
      * `null`, `undefined` or `''`, the default list is used. The list applies to this call only.
      * @return The tokens, in document order. Comments are removed, except a comment inside a
      * word, which stays in that word's `string` and is left out of its `key`. Each end tag HTML
-     * implies is a token of its own (see `Token.implied`).
+     * implies is a token of its own (see `Token.implied`), and so is each table start tag it
+     * implies (see `Token.impliedStart`).
      * @throws {diff.InvalidOptionError} If `atomicTags` is invalid.
      * @throws {TypeError} If `html` is not a string.
      */

@@ -91,6 +91,15 @@ version because some outputs differ and invalid options now throw.
 - **One attribute parser** for every key: quoted, unquoted, empty and valueless values;
   case-insensitive names (`<IMG SRC>`); a value is never read from inside another attribute
   (`data-src` is not `src`). `svg`, `math` and `video` drop exactly their `data-uuid` attribute.
+- **`svg`, `math` and (atomic) `video`** are compared like other atomic content: the start tag
+  as written (without `data-uuid`), inner tags as written, text with whitespace runs and
+  non-breaking spaces compared as one space, comments ignored. Until Phase 10 the whole token
+  counted verbatim, so a reindented icon, CR LF line endings or a space swapped for `&nbsp;` in
+  an svg label showed the whole element replaced.
+- **Line endings never count.** HTML turns CR LF and a lone CR into LF before it reads
+  anything, so every key does too (text, raw text such as `script`, `style` and `textarea`,
+  atomic content, attribute values such as `srcset` and `srcdoc`). A CR written as a reference
+  (`&#13;`) is a CR and is compared as one: in a `textarea` it is not the newline HTML drops.
 - An `iframe` is its `src`, its `srcdoc` (the document it shows) and its content; an `object` is
   its `data` (present or not) and its fallback content, in a key no written markup can produce
   (`<object src="x">T</object>` → `<object data="x">T</object>` is a change).
@@ -139,7 +148,7 @@ version because some outputs differ and invalid options now throw.
 
   ```html
   <!-- <textarea>old → <textarea>new -->
-  <del data-operation-index="0"><textarea>old</textarea></del><ins data-operation-index="0"><textarea>new</textarea></ins>
+  <del data-operation-index="0"><textarea disabled>old</textarea></del><ins data-operation-index="0"><textarea>new</textarea></ins>
   ```
 - A `<` not followed by a letter, `/`, `!` or `?` is text (`a < b`), not the start of a tag.
 - **Comments** follow the HTML comment-end rules (`<!-->`, `<!--->`); an unterminated `<!--` runs
@@ -278,6 +287,39 @@ version because some outputs differ and invalid options now throw.
   <!-- <select><option>Red</option></select> → <select><option>Blue</option></select> -->
   <select><option data-diff-node="del" data-operation-index="1">Red</option><option data-diff-node="ins" data-operation-index="1">Blue</option></select>
   ```
+- **A document's html, head and body are the after document's.** The parser makes these
+  elements whether or not their tags are written, so their tags pair with nothing: a tag only
+  one document writes is no change, a deleted one is left out (the old root's `lang` does not
+  stay on the output's root), and the output's root, head and body attributes are the new
+  document's. Attribute changes on them are not marked. Deleted body content that comes before
+  the new document's head content is emitted where the new head ends, so that the new head
+  content stays in the head.
+- **A byte order mark is not content.** A leading U+FEFF is left out of both documents (the
+  decoder of a page's bytes drops it, and the doctype after it then counts); the output begins
+  with the new document's mark, if it has one. A mark on one side only is no change.
+- **The doctype after bogus comments.** A doctype after whitespace, comments and bogus comments
+  (an XML prolog `<?xml …?>`) still sets the document's mode, as in HTML, and is emitted first.
+- **A change inside svg or MathML content shows the whole svg or math element**, old and new,
+  in HTML `<del>` and `<ins>` (a `<del>` inside svg is an svg element, which svg does not
+  render, so the change showed nowhere). Inside an HTML integration point (`foreignObject`,
+  svg `desc`/`title`, MathML `mi`/`mo`/`mn`/`ms`/`mtext`) content is HTML and changes are
+  marked there as usual. (With the default atomic list `svg` and `math` are single tokens
+  anyway; this applies when the list leaves them out, or when an svg is never closed.)
+
+  ```html
+  <!-- <p><svg><text>2025</text></svg></p> → <p><svg><text>2026</text></svg></p> -->
+  <p><del data-operation-index="1"><svg><text>2025</text></svg></del><ins data-operation-index="1"><svg><text>2026</text></svg></ins></p>
+  ```
+- **Table structure HTML implies.** Rows written directly in a table get the `tbody` the parser
+  makes, cells written directly in a row group the `tr`, a `col` written directly in a table
+  the `colgroup`; each is a token with no text (`impliedStart`, see *Tokens*), so `<table><tr>`
+  and `<table><tbody><tr>` compare equal and a row group whose rows are all deleted is marked
+  with them. Table parts in a `template` are read as the template's table content.
+
+  ```html
+  <!-- <table><tr><td>A</td></tr></table> → <table></table> -->
+  <table><tbody data-diff-node="del" data-operation-index="1"><tr data-diff-node="del" data-operation-index="1"><td data-diff-node="del" data-operation-index="1"><del data-operation-index="1">A</del></td></tr></tbody></table>
+  ```
 - **Deleted content does not act.** A deleted `style`, `script`, `link`, `meta`, `base`, svg
   `style` or `script`, `iframe`, `embed`, `object` or `frame`, and a deleted head, are emitted
   inside `<template data-diff-node="del" data-operation-index="…">`, whose content the browser
@@ -287,7 +329,12 @@ version because some outputs differ and invalid options now throw.
   `data-diff-node="del"`. Inside a deleted whole element (an atomic `svg` icon with a `style`,
   a link holding a `script`) only those descendants are made inert; the rest still shows. In
   every deleted start tag, event handler attributes (`on…`), `autoplay` and `autofocus` are
-  renamed `data-diff-deleted-…` (`onerror` → `data-diff-deleted-onerror`).
+  renamed `data-diff-deleted-…` (`onerror` → `data-diff-deleted-onerror`). A deleted `input`,
+  `select`, `textarea`, `button` or `fieldset` gets `disabled`, so that a form in the output
+  submits only the new values (a `disabled` it had becomes `data-diff-deleted-disabled`), and
+  a deleted `source` has its `src`, `srcset`, `media` and `type` renamed, so that a picture,
+  video or audio element never chooses the old source. A stray `</template>` in deleted markup
+  is left out of the inert template, so no deleted markup can end it early.
 
   ```html
   <!-- <p>a</p><style>p{}</style> → <p>a</p> -->
@@ -392,7 +439,8 @@ version because some outputs differ and invalid options now throw.
   attributes. The exceptions are a link's `href`, an iframe's `src` and `srcdoc`, an object's
   `data`, the attributes that decide what an `img`, `embed`, `audio`, `video`, `source` or
   `input` shows (see above), and atomic elements other than links (`svg`, `math`, `video`,
-  `script`, …), which are compared by their content.
+  `script`, …), which are compared by their content. The root, head and body attributes are the
+  new document's, unmarked (a removed `lang` is simply gone).
 - **Comments are removed** from the output, except a comment inside a word (`a<!-- -->b`), which
   stays in the word's text so that the output keeps the input's bytes, a comment right after a
   literal `<` or `&` or a reference without `;` (see Tokenizer), and a comment inside an atomic
@@ -401,11 +449,13 @@ version because some outputs differ and invalid options now throw.
 - **Unchanged tokens are emitted in the new document's spelling**, and collapsible whitespace that
   only the old document has is not shown. Where that whitespace is the only content after a
   formatting element was closed, the element the parser would reopen around it is not shown
-  either.
+  either. Deleted body content that the old document had before head content is shown after
+  the new document's head (see *Rendering*).
 - **Structure the model leaves out**: content written directly in a table outside its cells,
-  which the parser moves before the table (foster parenting); an implied `tbody` around rows
-  written directly in a table, when a deleted row is followed by an inserted caption or column
-  group; breakout start tags in svg or MathML content (`<svg><p>`); misnesting inside an atomic
+  which the parser moves before the table (foster parenting); a `template` whose deleted and
+  inserted content are table parts of different levels (a cell, then a row: the parser reads
+  a template's content at the level of its first element); breakout start tags in svg or
+  MathML content (`<svg><p>`); misnesting inside an atomic
   element (`<a href="x"><b>1</a>2`: the link is one token); tags other than options inside a
   `select`; quirks mode, where a `table` does not end an open `p`; and end tags the parser
   ignores that still restructure misnested formatting elements. On such input a change can be
@@ -536,7 +586,10 @@ marked in one of these forms (details and examples under *Rendering* above):
   Inside a deleted whole element only those parts are inert; the rest still shows.
 - `data-diff-deleted-id`, `data-diff-deleted-on…`, `data-diff-deleted-autoplay` and
   `data-diff-deleted-autofocus`: `id`, event handler, `autoplay` and `autofocus` attributes
-  renamed in every deleted start tag.
+  renamed in every deleted start tag; `data-diff-deleted-src`, `-srcset`, `-media` and `-type`
+  in a deleted `source`.
+- `disabled` on a deleted `input`, `select`, `textarea`, `button` or `fieldset`, and
+  `data-diff-deleted-disabled` when it was disabled already.
 
 ```html
 <!-- <p>a</p><p id="x" onclick="f()">b</p> → <p>a</p> -->
@@ -642,7 +695,8 @@ Options:
 description please see API documentation above.
 
 Input files are read as UTF-8; a file that is not valid UTF-8 (including a sequence cut off at
-the end) is refused, rather than having its invalid bytes replaced. A byte order mark is kept.
+the end) is refused, rather than having its invalid bytes replaced. A byte order mark is not
+content (see *Rendering*): the output begins with the after file's.
 
 Writing the output file:
 
@@ -657,8 +711,11 @@ Writing the output file:
   check and the rename can make the diff overwrite an input.
 - The replaced file's permissions are kept; its owner becomes the user running `htmldiff`, and
   other hard links to it keep the old content (they name the old file).
-- If `diffedFile` is a symbolic link, the link stays and the file it points to is replaced (or
-  created, for a dangling link).
+- If `diffedFile` is a symbolic link, the link stays and the file it reaches is replaced (or
+  created, for a dangling link). The name is resolved as the operating system resolves it:
+  each link before a `..` that follows it (`alias/../report` with `alias` a link to
+  `real/sub` is `real/report`), and a dangling link's target relative to the link's own
+  directory.
 - A file that is not a regular file (a device such as `/dev/null`, a named pipe) is opened and
   written directly; a directory is an error.
 

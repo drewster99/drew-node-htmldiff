@@ -179,7 +179,9 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
                 // Since 8B.1 a deleted script or style is inert, since 9B.6 an iframe too.
                 var deleted = name === 'style' || name === 'script' || name === 'iframe' ?
                     '<template data-diff-node="del" data-operation-index="0">' + before +
-                    '</template>' : del(0, before);
+                    '</template>' : name === 'textarea' ?
+                    // Phase 10 (A4-10): a deleted textarea is disabled.
+                    del(0, before.replace('<textarea>', '<textarea disabled>')) : del(0, before);
                 expect(diff(before, after, null, null, 'svg'))
                     .to.equal(deleted + ins(0, after));
             });
