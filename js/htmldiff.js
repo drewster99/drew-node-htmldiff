@@ -3460,13 +3460,19 @@
      * @param {Object=} startMap The keys that may start a match, with their after positions;
      *    startMapInEffect(segment) when omitted. findMatchingBlocks passes the map without
      *    popular keys removed when a large range has no match otherwise.
-     * @param {boolean=} budgeted Whether each start candidate tried is charged to the
-     *    segment's work budget (see WORK_BUDGET_PER_TOKEN). When the budget runs out the
-     *    search stops, segment.work.exhausted is set and nothing is returned.
      *
-     * @return {Match} The best match.
+     * Every unit of the search is charged to the segment's work budget (see
+     * WORK_BUDGET_PER_TOKEN): each before token visited, each start candidate and each token
+     * comparison while a candidate is extended (getFullMatch). Charging candidates alone let one
+     * candidate compare a run as long as the range in both directions for one unit, so the
+     * search stayed quadratic within the budget (two passages of one repeated word: ×4 time per
+     * doubling). When the budget runs out the search stops, segment.work.exhausted is set and
+     * nothing is returned; a search that completes past the limit returns its match and sets
+     * segment.work.exhausted.
+     *
+     * @return {Match} The best match, or null if there is none or the budget ran out.
      */
-    function findBestMatch(segment, startMap, budgeted){
+    function findBestMatch(segment, startMap){
         var beforeTokens = segment.beforeTokens;
         startMap = startMap || startMapInEffect(segment);
         var bestMatch = null;
@@ -3481,6 +3487,9 @@
             if (bestMatch && remainingTokens < bestMatch.length){
                 break;
             }
+            // The scan is repeated for every match found in a range, so its visits are work
+            // too; they are charged with the next candidate's check.
+            work.used++;
 
             // A token that is not in the after document, or may not start a match there
             // (whitespace, popular tokens), is skipped; getFullMatch extends a match backwards
@@ -3501,15 +3510,12 @@
                     position < afterTokenLocations.length &&
                     afterTokenLocations[position] < segment.afterEnd;
                     position++){
-                if (budgeted){
-                    work.used++;
-                    if (work.used > work.limit){
-                        work.exhausted = true;
-                        return null;
-                    }
+                if (work.used > work.limit){
+                    work.exhausted = true;
+                    return null;
                 }
                 // getFullMatch will see how far the current token match will go in both
-                // beforeTokens and afterTokens.
+                // beforeTokens and afterTokens; it charges the candidate and its comparisons.
                 var bestMatchLength = bestMatch ? bestMatch.length : 0;
                 var match = getFullMatch(segment, beforeIndex, afterTokenLocations[position],
                         bestMatchLength, startMap);
@@ -3519,6 +3525,11 @@
                     bestMatch = match;
                 }
             }
+        }
+        // A search that ends past the limit (by its last extension) still found its match; the
+        // ranges after it are left to the Myers fallback.
+        if (work.used > work.limit){
+            work.exhausted = true;
         }
 
         return bestMatch;
@@ -3535,11 +3546,15 @@
      * @param {Object} startMap The segment's start map (startMapInEffect), passed in because
      *    this function runs for every start candidate.
      *
+     * Charges the segment's work budget one unit for the candidate and one for each token
+     * comparison in either extension loop (see findBestMatch).
+     *
      * @return {Match} The full match.
      */
     function getFullMatch(segment, beforeStart, afterStart, minLength, startMap){
         var beforeTokens = segment.beforeTokens;
         var afterTokens = segment.afterTokens;
+        segment.work.used++;
 
         // If we already have a match that goes to the end of the document, no need to keep looking.
         var minBeforeIndex = beforeStart + minLength;
@@ -3565,8 +3580,11 @@
         var currentLength = 1;
         var beforeIndex = beforeStart + currentLength;
         var afterIndex = afterStart + currentLength;
+        // Counted locally and charged once: this loop runs for every candidate.
+        var comparisons = 0;
 
         while (searching && beforeIndex < segment.beforeEnd && afterIndex < segment.afterEnd){
+            comparisons++;
             var beforeWord = beforeTokens[beforeIndex].key;
             var afterWord = afterTokens[afterIndex].key;
             if (beforeWord === afterWord){
@@ -3582,6 +3600,7 @@
         // equal ones just before the match belong to it, as in difflib's find_longest_match. Any
         // equal token that can start a match was already tried as the start of a longer match.
         while (beforeStart > segment.beforeStart && afterStart > segment.afterStart){
+            comparisons++;
             var previousKey = beforeTokens[beforeStart - 1].key;
             // Whitespace first: a comparison is much cheaper than the lookup.
             if (previousKey !== afterTokens[afterStart - 1].key ||
@@ -3592,6 +3611,7 @@
             afterStart--;
             currentLength++;
         }
+        segment.work.used += comparisons;
 
         return new Match(beforeStart, afterStart, currentLength);
     }
@@ -3600,6 +3620,11 @@
      * Creates a segment: the area of the before and after documents that findBestMatch and its
      * helper functions search. A segment runs from the given indexes to the ends of the token
      * lists; findMatchingBlocks narrows it with subsegment.
+     *
+     * Its work record, shared by every subsegment, counts the matching work: used and limit are
+     * the work budget (WORK_BUDGET_PER_TOKEN), exhausted is set once it is spent, and myersUsed
+     * and myersLimit are the Myers fallback's allowance (MYERS_WORK_PER_TOKEN). The record is
+     * also how the tests measure matching work: counted units do not depend on machine load.
      *
      * @param {Array.<Token>} beforeTokens All tokens of the before document.
      * @param {Array.<Token>} afterTokens All tokens of the after document.
@@ -3619,7 +3644,9 @@
             work: {
                 used: 0,
                 limit: WORK_BUDGET_PER_TOKEN * (beforeTokens.length + afterTokens.length),
-                exhausted: false
+                exhausted: false,
+                myersUsed: 0,
+                myersLimit: MYERS_WORK_PER_TOKEN * (beforeTokens.length + afterTokens.length)
             },
             beforeStart: beforeIndex,
             beforeEnd: beforeTokens.length,
@@ -3670,24 +3697,35 @@
     var ANCHORED_RANGE_MINIMUM_TOKENS = 1000;
 
     /**
-     * The work budget of the searches whose time grows with the square of their range, in
-     * units per token of the two documents together: findBestMatch in ranges of
-     * ANCHORED_RANGE_MINIMUM_TOKENS or more that have no anchors, findBestMatch's second search
-     * with popular tokens allowed to start (in a range of any size), each counted per start
-     * candidate tried, and anchor searches that find no good anchors (findAnchors). Ranges with
-     * no token and no run of tokens unique in both sides (one word repeated with scattered
-     * edits, text of two words) made these searches cost seconds: 2,000 repeated words with 40
-     * edits took 7 s, 4,000 took 66 s, and 200 blocks of 480 repeated words, each block below
-     * ANCHORED_RANGE_MINIMUM_TOKENS, took 10 s. Once the budget is spent, large ranges without
-     * anchors and the second searches are skipped: such a range becomes one change, which
-     * balanceOperations makes balanced like any other, as all of them were before row 8C.1.
-     * The real-data checks of row 8C.2 used at most 46 units per token (a heavily rewritten
-     * page of the Human Interface Guidelines), and typical documents almost none.
+     * The work budget of matching, in units per token of the two documents together. Every
+     * unit of matching work is charged (row 9C.1): in findBestMatch each before token visited,
+     * each start candidate and each token comparison of getFullMatch's extension loops; each
+     * token compared while peeling a range's equal ends and while extending anchors; and the
+     * hashing and counting of every anchor search (findAnchors). So matching costs at most this
+     * many units per token plus the Myers allowance (MYERS_WORK_PER_TOKEN), whatever the input.
+     * Before 9C only start candidates of some searches were charged, and one candidate could
+     * extend over a run as long as the range for one unit: two passages of one repeated word
+     * took ×4 time per doubling. Before 8C ranges with no token and no run of tokens unique in
+     * both sides cost seconds (2,000 repeated words with 40 edits took 7 s, 4,000 took 66 s).
+     * Once the budget is spent, the ranges left are matched by Myers' difference algorithm
+     * (differenceMatches). See row 9C of the plan for the measurements behind the value.
      */
     var WORK_BUDGET_PER_TOKEN = 64;
 
     /**
-     * Counts the tokens at the start of a segment that are equal in both documents.
+     * The allowance of the Myers fallback (differenceMatches), in units per token of each range
+     * it matches (so at most this many per token of the two documents together). Myers'
+     * algorithm costs about (N + M) * D for a range of N + M tokens with D edits, so the
+     * allowance caps D (differenceStepLimit) at 222 insertions and deletions in any range. A range
+     * above the cap becomes one change, which balanceOperations makes balanced. The reviewer's
+     * 1,000-row table with 20 changed cells needs D = 40; a 100-item list with every second item
+     * changed D = 100.
+     */
+    var MYERS_WORK_PER_TOKEN = 1024;
+
+    /**
+     * Counts the tokens at the start of a segment that are equal in both documents. The
+     * comparisons are charged to the work budget.
      *
      * @param {Segment} segment The segment.
      *
@@ -3701,12 +3739,13 @@
                 segment.afterTokens[segment.afterStart + length].key){
             length++;
         }
+        segment.work.used += length + 1;
         return length;
     }
 
     /**
      * Counts the tokens at the end of a segment that are equal in both documents, not counting
-     * tokens of the equal prefix.
+     * tokens of the equal prefix. The comparisons are charged to the work budget.
      *
      * @param {Segment} segment The segment.
      * @param {number} prefixLength The length of the segment's equal prefix.
@@ -3721,6 +3760,7 @@
                 segment.afterTokens[segment.afterEnd - 1 - length].key){
             length++;
         }
+        segment.work.used += length + 1;
         return length;
     }
 
@@ -3881,7 +3921,8 @@
      * previous anchor's match and the range's ends. An anchor inside the previous one's match
      * adds nothing. The gaps between these matches are then searched like any range; a gap
      * holds no token the matches could take, so whitespace next to an anchor, which no match
-     * may start on, is not left unmatched in a gap.
+     * may start on, is not left unmatched in a gap. The comparisons are charged to the work
+     * budget.
      *
      * @param {Segment} segment The segment.
      * @param {Array.<Array.<number>>} anchors The anchors, in document order.
@@ -3892,6 +3933,7 @@
         var beforeTokens = segment.beforeTokens;
         var afterTokens = segment.afterTokens;
         var matches = [];
+        var comparisons = 0;
         // The end of the previous match, in each document.
         var beforeLimit = segment.beforeStart;
         var afterLimit = segment.afterStart;
@@ -3913,10 +3955,13 @@
                 beforeEnd++;
                 afterEnd++;
             }
+            // Each extension compared its tokens and one more that differed.
+            comparisons += beforeEnd - beforeStart + 2;
             matches.push(new Match(beforeStart, afterStart, beforeEnd - beforeStart));
             beforeLimit = beforeEnd;
             afterLimit = afterEnd;
         }
+        segment.work.used += comparisons + anchors.length;
         return matches;
     }
 
@@ -4006,9 +4051,9 @@
      * start of one document to the middle of the other. The search stops once anchors are good
      * enough (goodAnchoredLength).
      *
-     * A search whose anchors are not good enough is charged to the segment's work budget (see
-     * WORK_BUDGET_PER_TOKEN): its parts are searched again, so repeated poor searches could
-     * otherwise cost quadratic time.
+     * Every kind tried is charged to the segment's work budget (see WORK_BUDGET_PER_TOKEN):
+     * hashing and counting its runs costs the range length times the run length plus one. Before
+     * 9C only searches whose anchors were not good enough were charged.
      *
      * @param {Segment} segment The segment.
      *
@@ -4016,7 +4061,6 @@
      *    order; empty if there is none.
      */
     function findAnchors(segment){
-        var cost = 0;
         var rangeLength = segment.beforeEnd - segment.beforeStart +
             segment.afterEnd - segment.afterStart;
         var goodLength = goodAnchoredLength(segment);
@@ -4024,6 +4068,7 @@
         var bestLength = 0;
         for (var index = 0; index < ANCHOR_KINDS.length; index++){
             var kind = ANCHOR_KINDS[index];
+            segment.work.used += rangeLength * (kind.runLength + 1);
             var anchors = findAnchorsOfKind(segment, kind.runLength, kind.occurrences);
             var length = anchors.length ? anchoredLength(segment, anchors) : 0;
             if (length > bestLength){
@@ -4031,11 +4076,9 @@
                 bestLength = length;
             }
             if (bestLength >= goodLength){
-                return best;
+                break;
             }
-            cost += rangeLength * (kind.runLength + 1);
         }
-        segment.work.used += cost;
         if (segment.work.used > segment.work.limit){
             segment.work.exhausted = true;
         }
@@ -4114,6 +4157,206 @@
     }
 
     /**
+     * The largest number of steps (half the edit distance, rounded up) for which Myers'
+     * algorithm on a range of the given length is certain to stay within the given work
+     * (differenceMatches). Its work, in the units differenceMatches counts, is at most
+     * length * (8 * steps + 10 * ceil(log2(steps + 1)) + 26):
+     * - A call on a range of length L whose middle snake is found by step s costs at most
+     *   (4s + 6) * L: per direction at most (s + 1)(s + 2) / 2 diagonal visits, and along each
+     *   of the 2s + 1 diagonals the furthest point only moves forward from step to step, so at
+     *   most min(N, M) snake comparisons per diagonal; with the equal ends trimmed first (at
+     *   most L + 2 comparisons).
+     * - The first call takes at most the cap's steps. Its two halves have at most as many edits
+     *   as it took steps, so the calls at depth j take at most ceil(steps / 2^j) steps, on
+     *   disjoint ranges of total length at most L: (4 * steps / 2^j + 10) * L per depth. A range
+     *   with at most one edit is finished by trimming, so there are at most
+     *   ceil(log2(steps + 1)) + 2 depths below the first.
+     *
+     * @param {number} length The range's length in both documents together.
+     * @param {number} allowance The work the range may cost.
+     *
+     * @return {number} The step cap; below 1, Myers' algorithm is not run.
+     */
+    function differenceStepLimit(length, allowance){
+        if (length === 0){
+            return 0;
+        }
+        var perToken = allowance / length;
+        var steps = Math.floor((perToken - 26 - 10 * Math.ceil(Math.log(perToken + 1) / Math.LN2)) /
+            8);
+        return Math.max(steps, 0);
+    }
+
+    /**
+     * Finds a middle snake of a range (Myers 1986, section 4b): runs the greedy search from both
+     * ends of the edit graph at once until the paths meet, and returns the last diagonal run
+     * ("snake") of the path that reached the other. An optimal edit path runs through it, and
+     * each of the two ranges it leaves has at most as many edits as the step at which they met.
+     * Keys are compared as numbers (segment.keyNumbers).
+     *
+     * @param {Int32Array} before The before document's key numbers.
+     * @param {Int32Array} after The after document's key numbers.
+     * @param {Array.<number>} range [beforeStart, beforeEnd, afterStart, afterEnd].
+     * @param {number} stepLimit The most steps to take in each direction.
+     * @param {Int32Array} forward The furthest x on each diagonal from the start, offset.
+     * @param {Int32Array} backward The furthest x on each diagonal from the end, offset.
+     * @param {number} offset The array index of diagonal 0.
+     *
+     * @return {{beforeStart: number, afterStart: number, length: number, work: number}} The
+     *    snake (possibly empty) and the work it took; the snake fields are absent when the
+     *    paths did not meet within stepLimit steps.
+     */
+    function middleSnake(before, after, range, stepLimit, forward, backward, offset){
+        var beforeStart = range[0];
+        var beforeEnd = range[1];
+        var afterStart = range[2];
+        var afterEnd = range[3];
+        var beforeLength = beforeEnd - beforeStart;
+        var afterLength = afterEnd - afterStart;
+        var delta = beforeLength - afterLength;
+        var odd = (delta & 1) !== 0;
+        var work = 0;
+        forward[offset + 1] = 0;
+        backward[offset + 1] = 0;
+        for (var step = 0; step <= stepLimit; step++){
+            var diagonal, x, y, snakeStart;
+            for (diagonal = -step; diagonal <= step; diagonal += 2){
+                x = diagonal === -step || (diagonal !== step &&
+                    forward[offset + diagonal - 1] < forward[offset + diagonal + 1]) ?
+                    forward[offset + diagonal + 1] : forward[offset + diagonal - 1] + 1;
+                y = x - diagonal;
+                snakeStart = x;
+                work++;
+                while (x < beforeLength && y < afterLength &&
+                        before[beforeStart + x] === after[afterStart + y]){
+                    x++;
+                    y++;
+                    work++;
+                }
+                forward[offset + diagonal] = x;
+                var reverseDiagonal = delta - diagonal;
+                if (odd && reverseDiagonal >= 1 - step && reverseDiagonal <= step - 1 &&
+                        x + backward[offset + reverseDiagonal] >= beforeLength){
+                    return {
+                        beforeStart: beforeStart + snakeStart,
+                        afterStart: afterStart + snakeStart - diagonal,
+                        length: x - snakeStart,
+                        work: work
+                    };
+                }
+            }
+            for (diagonal = -step; diagonal <= step; diagonal += 2){
+                x = diagonal === -step || (diagonal !== step &&
+                    backward[offset + diagonal - 1] < backward[offset + diagonal + 1]) ?
+                    backward[offset + diagonal + 1] : backward[offset + diagonal - 1] + 1;
+                y = x - diagonal;
+                snakeStart = x;
+                work++;
+                while (x < beforeLength && y < afterLength &&
+                        before[beforeEnd - 1 - x] === after[afterEnd - 1 - y]){
+                    x++;
+                    y++;
+                    work++;
+                }
+                backward[offset + diagonal] = x;
+                var forwardDiagonal = delta - diagonal;
+                if (!odd && forwardDiagonal >= -step && forwardDiagonal <= step &&
+                        x + forward[offset + forwardDiagonal] >= beforeLength){
+                    // Back in forward coordinates, the snake runs from (N - x, M - y).
+                    return {
+                        beforeStart: beforeEnd - x,
+                        afterStart: afterEnd - y,
+                        length: x - snakeStart,
+                        work: work
+                    };
+                }
+            }
+        }
+        return {work: work};
+    }
+
+    /**
+     * Matches a range by Myers' O(ND) difference algorithm, in linear space (the middle-snake
+     * divide and conquer of Myers 1986, section 4b): the matches are a longest common
+     * subsequence of the range's keys. findMatchingBlocks uses it for every range left once the
+     * work budget is spent. Its cost, about (N + M) * D for D edits, is small exactly when a
+     * range has few edits, as a long table or list of repeated words with a few changed cells
+     * does, where the longest-match search spends the budget on candidates.
+     *
+     * The work is counted in segment.work.myersUsed. Each range may cost MYERS_WORK_PER_TOKEN
+     * units per token of its own length, so the ranges together, which are disjoint, stay
+     * within segment.work.myersLimit, and a range's result does not depend on the order in
+     * which ranges are matched. The edit distance is capped (differenceStepLimit) so that the
+     * range cannot cost more than its allowance; a range above the cap keeps only its equal
+     * ends and is otherwise left unmatched, one change.
+     *
+     * @param {Segment} segment The range to match.
+     * @param {Array.<Match>} matches The list the matches are added to.
+     */
+    function differenceMatches(segment, matches){
+        var work = segment.work;
+        var before = segment.keyNumbers.before;
+        var after = segment.keyNumbers.after;
+        var length = segment.beforeEnd - segment.beforeStart + segment.afterEnd -
+            segment.afterStart;
+        var stepLimit = differenceStepLimit(length, MYERS_WORK_PER_TOKEN * length);
+        if (stepLimit < 1){
+            return;
+        }
+        // No call takes more steps than the first, so the arrays fit every call.
+        var offset = stepLimit + 1;
+        var forward = new Int32Array(2 * stepLimit + 3);
+        var backward = new Int32Array(2 * stepLimit + 3);
+        var ranges = [[segment.beforeStart, segment.beforeEnd, segment.afterStart,
+            segment.afterEnd]];
+        var first = true;
+        while (ranges.length){
+            var range = ranges.pop();
+            // The equal ends: a range with at most one edit is finished here, so a middle
+            // snake is only searched with two or more edits, which it always splits.
+            var prefix = 0;
+            while (range[0] + prefix < range[1] && range[2] + prefix < range[3] &&
+                    before[range[0] + prefix] === after[range[2] + prefix]){
+                prefix++;
+            }
+            var suffix = 0;
+            while (range[0] + prefix < range[1] - suffix && range[2] + prefix < range[3] - suffix &&
+                    before[range[1] - 1 - suffix] === after[range[3] - 1 - suffix]){
+                suffix++;
+            }
+            work.myersUsed += prefix + suffix + 2;
+            if (prefix){
+                matches.push(new Match(range[0], range[2], prefix));
+            }
+            if (suffix){
+                matches.push(new Match(range[1] - suffix, range[3] - suffix, suffix));
+            }
+            var inner = [range[0] + prefix, range[1] - suffix, range[2] + prefix,
+                range[3] - suffix];
+            if (inner[0] === inner[1] || inner[2] === inner[3]){
+                continue;
+            }
+            var snake = middleSnake(before, after, inner, stepLimit, forward, backward, offset);
+            work.myersUsed += snake.work;
+            if (snake.length === undefined){
+                if (!first){
+                    // A half has at most as many edits as the first call took steps.
+                    throw new Error('Myers middle snake not found within ' + stepLimit +
+                        ' steps in a part of a range that met within them');
+                }
+                return;
+            }
+            first = false;
+            if (snake.length){
+                matches.push(new Match(snake.beforeStart, snake.afterStart, snake.length));
+            }
+            ranges.push([inner[0], snake.beforeStart, inner[2], snake.afterStart]);
+            ranges.push([snake.beforeStart + snake.length, inner[1],
+                snake.afterStart + snake.length, inner[3]]);
+        }
+    }
+
+    /**
      * Finds all the matching blocks within the given segment in the before and after lists of
      * tokens.
      *
@@ -4128,11 +4371,14 @@
      * 3. Otherwise findBestMatch finds the longest match, and the ranges left and right of it
      *    follow. In a range of 200 or more after tokens with no match under the popular-token
      *    rule, the search is repeated with popular tokens allowed to start a match: such a range
-     *    (the middle of a table of Yes/No cells) was otherwise shown wholly replaced. The
-     *    searches in a range of ANCHORED_RANGE_MINIMUM_TOKENS or more (one without anchors),
-     *    and every repeated search, are charged to a work budget (WORK_BUDGET_PER_TOKEN); once
-     *    it is spent, such ranges are left unmatched and searches are not repeated, so those
-     *    ranges become one balanced change each.
+     *    (the middle of a table of Yes/No cells) was otherwise shown wholly replaced.
+     * All of this work is charged to a work budget (WORK_BUDGET_PER_TOKEN). Once it is spent
+     * (also in the middle of a search), the range at hand and every range still waiting are
+     * matched by Myers' difference algorithm instead (differenceMatches), within its own
+     * allowance; a range whose edit distance is above the cap that allowance sets is left
+     * unmatched, and so becomes one change, which balanceOperations makes balanced. Before 9C
+     * such ranges were always left unmatched: a 100-row table of weekdays and "Open" with 10
+     * cells changed was shown with 163 cells replaced.
      *
      * @param {Segment} The segment that should be searched for matching blocks.
      *
@@ -4151,6 +4397,10 @@
 
         while(segments.length){
             segment = segments.pop();
+            if (segment.work.exhausted){
+                differenceMatches(segment, matches);
+                continue;
+            }
 
             // Below difflib's floor every key may start a match, and the longest-match search
             // already finds an equal prefix or suffix; peeling there would only change which of
@@ -4177,9 +4427,6 @@
 
             var large = Math.max(beforeEnd - beforeStart, afterEnd - afterStart) >=
                 ANCHORED_RANGE_MINIMUM_TOKENS;
-            if (large && segment.work.exhausted){
-                continue;
-            }
             if (large){
                 var anchored = strongAnchorMatches(segment,
                     anchorMatches(segment, findAnchors(segment)));
@@ -4197,15 +4444,14 @@
                 }
             }
 
-            if (large && segment.work.exhausted){
-                continue;
-            }
-            var match = findBestMatch(segment, null, large);
+            var match = segment.work.exhausted ? null : findBestMatch(segment, null);
             if (!match && !segment.work.exhausted &&
                     afterEnd - afterStart >= POPULAR_KEYS_MINIMUM_TOKENS){
-                match = findBestMatch(segment, segment.shortRangeStartMap, true);
+                match = findBestMatch(segment, segment.shortRangeStartMap);
             }
-            if (match){
+            if (!match && segment.work.exhausted){
+                differenceMatches(segment, matches);
+            } else if (match){
                 matches.push(match);
                 pushRange(beforeStart, match.startInBefore, afterStart, match.startInAfter);
                 pushRange(match.endInBefore + 1, beforeEnd, match.endInAfter + 1, afterEnd);

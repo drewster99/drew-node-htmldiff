@@ -312,11 +312,19 @@ version because some outputs differ and invalid options now throw.
 - **Anchors first.** In a range of 1,000 or more tokens, tokens (or runs of 4 or 16 tokens) that
   occur once in each document and in the same order (patience diff) split the range; the
   longest-match search runs only between them.
-- **Work budget.** The search is bounded by 64 units of work per token of both documents. Typical
-  documents use almost none of it. When very repetitive text without anchors (one word repeated
-  thousands of times with scattered edits) spends it, the remaining large ranges are not
-  searched: each is shown as one change, the old text deleted and the new text inserted, as a
-  balanced region. Nothing is lost; the output is less precise there.
+- **Work budget.** Matching is bounded by 64 units of work per token of both documents, and
+  every unit is counted: each token visited, each start candidate, each token comparison while
+  a match is extended, peeling and anchor searches. Typical documents use under 13 (the most
+  among the real documents tested: 48, a heavily rewritten page).
+- **Myers fallback.** When very repetitive text without anchors (a long table of weekdays and
+  `Open`, one word repeated thousands of times with scattered edits) spends the budget, the
+  ranges left are matched by Myers' O(ND) difference algorithm (linear space), which is cheap
+  exactly when a range has few edits: a 1,000-row table with 20 changed cells shows exactly
+  those 20 cells. Each range may cost at most 1,024 units per token of its length, which caps
+  its edit distance at 222 insertions and deletions; a range above that is shown as one change,
+  the old text deleted and the new text inserted, as a balanced region. Nothing is lost; the
+  output is less precise there. So matching costs at most about 1,100 units of work per token
+  whatever the input.
 - **Memory is linear.** 0.9.4 kept a copy of its segment in every match: a 61 KB input exhausted
   a 4 GB heap. Match traversal is iterative (no deep recursion).
 - Measured with Node 22, `diff`, best of 3 in a fresh process; "before anchoring" is this fork
@@ -332,7 +340,7 @@ version because some outputs differ and invalid options now throw.
   | the same, 16,000 changes | 130 KB | 6,230 ms | 65 ms |
   | `<p>Paragraph N is a draft.</p>` × 4,096, draft → final | 131 KB | 976 ms | 27 ms |
   | Paragraphs twice each, every 10th second copy replaced, × 1,600 | 609 KB | 14,039 ms | 291 ms |
-  | One word × 8,000, every 50th changed (both: one replacement; budget spent) | 16 KB | 5 ms | 86 ms |
+  | One word × 8,000, every 50th changed (both: one replacement; budget spent; 160 words changed: 320 insertions and deletions, above the Myers cap) | 16 KB | 5 ms | 86 ms |
   | A legal agreement, two versions | 184 K tokens | 1,911 ms | 104 ms |
 
   On typical documents the time grows about ×1.7–2.3 when the input doubles (near-linear).

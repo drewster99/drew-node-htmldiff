@@ -889,6 +889,73 @@ also passes the parse5 checks.
 | 9C.1 | Budget charges one unit per candidate although extension loops compare long runs: quadratic (C3-4) | Charge every token comparison in both extension loops; assert counted work in tests (not wall time) |
 | 9C.2 | Budget exhausted on small repetitive tables/lists: whole table shown replaced (100 rows: 163 cells instead of 10) (K3-3) | Replace the whole-range-replacement fallback with Myers' O(ND) diff (linear-space, D capped); only when D exceeds its cap is the range one balanced replacement |
 
+Result: 9C.1 and 9C.2 are done. Tests: `test/review_phase9c.spec.js` (27 cases). Against `24aaba5`
+(instrumented in scratch so that `work.used` counted every unit 9C charges while the old charge
+still gated the budget, and `myersUsed` was 0) 11 failed; the 16 that passed pin behaviour that
+held or that the new path must keep: the counted-work growth of the 7 shapes the 8C budget
+already bounded (one word with every 50th changed, two-word text, repeated-word blocks, the
+opening-hours table, the list, prose, reversed paragraphs), the 30-row table (already exact), a
+range above the cap and a densely edited one shown as one replacement, and the rebuild of 6
+randomly edited opening-hours tables (they spend the budget before and after; after, their
+ranges go to Myers).
+- 9C.1: every unit of matching work is charged to `segment.work.used`: in `findBestMatch` each
+  before token visited and each start candidate, in `getFullMatch` each comparison of both
+  extension loops (counted locally, charged once per candidate), the comparisons of peeling
+  (`equalPrefixLength`/`equalSuffixLength`) and of `anchorMatches`, and every anchor kind tried in
+  `findAnchors` (before: only kinds of searches that found no good anchors). All searches are
+  budgeted (the `budgeted` parameter is gone): `findBestMatch` checks the budget before every
+  candidate and stops, returning nothing, once it is spent; a search that completes past the
+  limit keeps its match. So matching costs at most 64 units per token plus one extension, plus
+  the Myers allowance below, whatever the input. The tests assert counted work, not time
+  (`segment.work`, reached through the existing internal `findMatchingBlocks.createSegment`;
+  no new export): work(4n)/work(n) < 6 for 9 shapes, and `used` ≤ `limit` + tokens,
+  `myersUsed` ≤ `myersLimit` on the largest adversarial inputs.
+- 9C.2: once the budget is spent, the range at hand and every range still waiting go to
+  `differenceMatches`: Myers' O(ND) algorithm over the range's key numbers (`keyNumbers`), in
+  linear space (middle snake, Myers 1986 §4b, `middleSnake`; an explicit stack instead of
+  recursion; equal ends trimmed in every call, so a middle snake is only searched with two or
+  more edits). Its matches go into the same list as the matcher's, then `sortedMatches`,
+  `calculateOperations` and Phase 7 balancing as before.
+- The cap (decision): each range may cost `MYERS_WORK_PER_TOKEN` = 1,024 units per token of its
+  own length (ranges are disjoint, so all of them together stay within 1,024 per token of both
+  documents, `work.myersLimit`, and a range's result does not depend on the order ranges are
+  matched in). `differenceStepLimit` turns that into a step cap from a proven bound of the counted
+  work: a call whose snake is found by step s costs at most (4s + 6) · L (per direction at most
+  (s+1)(s+2)/2 diagonal visits; the furthest point on a diagonal only moves forward from step to
+  step, so at most min(N, M) snake comparisons per diagonal; trimming ≤ L + 2); the halves of a
+  call have at most as many edits as it took steps, so depth j costs at most
+  (4 · steps / 2^j + 10) · L, over at most ceil(log2(steps + 1)) + 2 depths; in all at most
+  L · (8 · steps + 10 · ceil(log2(steps + 1)) + 26). With 1,024 per token that is 111 steps: an
+  edit distance of at most 222 in any range is matched exactly; above it the first middle-snake
+  search stops at step 111 and the range keeps only its equal ends (one balanced change). A part
+  of a range that met within the cap failing to meet throws (only a defect can cause it).
+  Measured: the counted work never exceeded 6.3% of the allowance (3,000 random ranges up to
+  3,000 tokens, alphabets of 1–6 keys, any edit density; ranges at the cap; 400,000-token
+  ranges); every result with D ≤ 222 was a longest common subsequence (checked by dynamic
+  programming), pinned by a 300-case property test.
+- Counted work (`used + myersUsed`), before (instrumented `24aaba5`) → after, and `<ins>` markers:
+
+  | Input | n | 2n | 4n | `<ins>` before → after |
+  |---|---|---|---|---|
+  | Two passages of one repeated word, edits at start/middle/end (C3-4), 1,250 / 2,500 / 5,000 words each | 8.8 M → 0.67 M | 33.3 M → 1.34 M | 129.3 M → 2.67 M | 2 → 6 (whole paragraphs → the 6 words) |
+  | One word, 3 edits, 2,500 / 5,000 / 10,000 words | 144.8 M → 0.67 M | 577.2 M → 1.34 M | 2,304 M → 2.67 M | 1 → 3 |
+  | Opening-hours table, rows/50 cells changed, 250 / 500 / 1,000 rows | 3.0 M → 0.30 M | 6.1 M → 0.60 M | 12.1 M → 1.20 M | 402/902/1,902 → 5/10/20 |
+  | List, every second item changed, 100 / 200 / 400 items | 0.53 M → 0.09 M | 0.49 M → 0.19 M | 0.98 M → 0.33 M | 97/199/399 → 50/100/399 |
+
+  The 400-item list has D = 400 > 222: one replacement, as before. The reviewer's tables: 30 rows
+  15, 100 rows 10 (was 163), 1,000 rows 20 (was 1,902) `<ins>`, each exactly a changed cell.
+- Budget (unchanged at 64 units per token): with comparisons now charged, HIG shareplay uses
+  48.1 units per token (was 46.1), layout 12.2 (8.4), Enterprise Agreement 2026-10-14 8.9
+  (5.8), every other document under 7. No real document spends the budget, so none reaches
+  Myers or a replacement; the 30-row opening-hours table now does (exact either way).
+- Timing tests: none converted or loosened. Five full runs of `npm test` at load averages
+  404–457 passed every wall-clock test (1,206 passing, 14 s each); no timing test failed during
+  the phase. The new matching tests count work instead of timing it.
+- Existing tests: none changed.
+- Real data: DPLA v1 → v2 `del 23 wifi dels 11`, output byte-identical, 512–516 ms before and
+  after (same run, load ~430). All snapshot pairs (66 documents): 66 outputs byte-identical,
+  all 66 pass the parse5 checks.
+
 ### 9D — CLI, API, docs
 | # | Finding | Fix |
 |---|---|---|

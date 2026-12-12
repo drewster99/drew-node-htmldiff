@@ -70,8 +70,9 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
 - Structural changes render as balanced regions: replaced elements keep their tags marked with
   `data-diff-node="del"`/`"ins"`, their text in `<del>`/`<ins>`.
 - Popular tokens in an after document of at least 200 tokens do not start a match (difflib
-  autojunk); very repetitive ranges that exhaust the matching work budget are shown as one
-  balanced replacement.
+  autojunk). Every unit of matching work is charged to a budget of 64 per token; once it is
+  spent, the ranges left are matched by Myers' O(ND) algorithm, and only a range with more than
+  222 insertions and deletions is shown as one balanced replacement.
 - Command line: the diff is written to stdout without an added newline; usage and argument
   errors go to stderr (exit 1); `--help` prints to stdout and exits 0.
 - Requires Node.js 10 or later.
@@ -110,7 +111,10 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
   peeled and ranges of only popular tokens retried, so repetitive tables and common-word text
   show only what changed; large ranges anchored on tokens unique in both documents (patience
   diff) with a work budget: near-linear time on typical documents (a 563 KB document with every
-  10th paragraph replaced: 72 s → 0.2 s).
+  10th paragraph replaced: 72 s → 0.2 s). The budget charges every token comparison, so no input
+  makes matching quadratic (two passages of one repeated word: ×4 time per doubling before);
+  past it, Myers' algorithm keeps repetitive tables and lists exact (a 100-row table with 10
+  changed cells showed 163 cells replaced; a 100-item list with 50 changed items, 97).
 - Rendering: whitespace that only the new document has is kept; void elements recognized by
   name; case-insensitive tag pairing; the whitespace merge works; output is properly nested
   when both inputs are.
