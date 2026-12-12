@@ -1098,3 +1098,42 @@ content, …). Each case is also checked with parse5 (`test/helpers/dom.js`), bo
 - Scratch fuzz of the new constructs (svg/MathML with a custom atomic list, tables with direct
   rows, templates, forms, pre with comments, pictures, CR LF; 12,000 diffs): 0 failures; the old
   library failed 957 of 4,000 (after side).
+
+## Phase 11 — Fifth review (Review 5), 2026-12-11
+
+Report: one reviewer (kept outside the repository), of `fd18c85` (v1.0.0). About 30,000 random
+well-formed pairs through the parse5 checks, 3.7 million crash cases and about 50 growth
+patterns; two Medium findings and one note below Medium. All are fixed; release 1.0.1.
+
+| # | Finding | Fix |
+|---|---|---|
+| 11.1 | (Medium) A head `<template>`: only its start tag was head content, so `headEnd` could fall between it and its content. Deleting a head template wrote the following `link` and `script` inside it (inert); inserting one as the last head element wrote a held-back deleted body paragraph inside it (never shown). HTML5 documents without `<head>`, or a written head when `head` is not atomic | `readStructure` records the template opened in the head (`headTemplate`); while it is open every token is head content (foreign content included) and the head phase does not move (end tags are not ignored as before the body; html/head/body start tags are ignored, as in a template); after its end tag the head continues. `headEnd` never returns a position between a start tag and its partner (moves it after the partner, at most to the range end) |
+| 11.2 | (Medium) `renamedDeletedAttributes` rebuilt the whole string for each renamed attribute: quadratic (14 s for 100,000 `id=1`) | One pass in source order collecting pieces, joined once |
+| 11.3 | (Note) README *Tokens* did not list `impliedStart` | Listed, worded as the typings; every `Token` field of `js/htmldiff.d.ts` (`string`, `key`, `unterminated`, `closedByEndOfInput`, `preformatted`, `implied`, `impliedStart`) is now in the README |
+
+Result: 11.1–11.3 are done. Tests: `test/review_phase11.spec.js` (15 cases); against `fd18c85`
+10 failed (the seven head-template cases and the three growth cases); the 5 that passed pin
+behaviour the fixes must keep (head content inserted after a head template, a change inside a
+head template's content staying inside it, the renamed attribute text of controls and sources,
+`disabled` before `/>`). Each head-template case is checked with parse5 both directions.
+- 11.1: the deleted head template is now one deletion, `<template data-diff-node="del">` with
+  its content marked, closed before the following head content. The partner rule of `headEnd`
+  is what keeps a head template the input leaves open whole (its implied `</template>` is read
+  after the template closes); the spec fails without it.
+- 11.2: the growth test quadruples n (two doublings: linear ×4, quadratic ×16; bound ×8) for
+  `id`, `on…` and `disabled` on an input; against `fd18c85` the ratios were ×44–×65.
+- Existing tests changed (standing permission): helper `test/helpers/dom.js` only. Its before
+  projection unwrapped every `<template data-diff-node="del">` as the inert container, which
+  turned a deleted template element of the input into its content. `isInertTemplate` tells
+  them apart: the container holds the deleted markup as written (no marker inside, never
+  empty); a deleted template element's content holds markers. No spec changed.
+- Open question (not changed): the output does not distinguish an empty deleted template
+  element from an inert container by markup alone; both are `<template data-diff-node="del">`.
+- Real data: DPLA v1 → v2 `del 23 wifi dels 11`, 787 ms. All snapshot pairs (66 documents):
+  66 outputs byte-identical to `fd18c85`, all 66 pass the parse5 checks. `npm run testsample`
+  output identical.
+- Scratch fuzz of head templates (implicit and written heads, default and custom atomic lists,
+  template content with implied ends, tables, nested templates, svg, an unclosed template;
+  4,000 diffs): `fd18c85` failed 386 (379 after side); now 9, all before side and of the
+  documented classes (deleted head content before an inserted written head; deleted content
+  held back until after the new head), each also failing on `fd18c85`.

@@ -260,7 +260,9 @@ version because some outputs differ and invalid options now throw.
 - **Head content stays in the head.** In a document, head content before the body (`title`,
   `meta`, `link`, `style`, `script`, …) goes into the head even when the document writes no
   `<head>`; an `<ins>` or `<del>` there would end the head. So deleted head content is inert
-  (see below) and inserted head content is marked on its start tag:
+  (see below) and inserted head content is marked on its start tag. A `template` in the head
+  is head content up to its end tag, whatever it holds, and nothing is written between the
+  start and end tags of an element in the head:
 
   ```html
   <!-- <!doctype html><title>A</title><p>x</p> → <!doctype html><title>B</title><p>x</p> -->
@@ -634,6 +636,10 @@ when `html` is not a string). Each token is an object:
   `li` ended by the next `li` or by `</ul>`, any element left open when an enclosing element or
   the input ends, a formatting element where the parser stops reopening it). Its `string` is
   `''` and its `key` is that of the written end tag (`</li>`).
+- `impliedStart: true` (only when true): a start tag HTML implies where the document leaves it
+  out: the `tbody` around rows written directly in a table, the `tr` around cells written
+  directly in a row group, the `colgroup` around a `col` written directly in a table. Its
+  `string` is `''` and its `key` is that of the written start tag (`<tbody>`).
 
 ```javascript
 diff.htmlToTokens('<ul><li>A</ul>');

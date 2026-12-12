@@ -20,7 +20,8 @@
 //     input of that side:
 //     - before: marker <ins> elements and elements with data-diff-node="ins" are removed with
 //       their content; marker <del> elements and inert `<template data-diff-node="del">` are
-//       unwrapped (a template's content), and so is the svg foreignObject or MathML mtext
+//       unwrapped (a template's content; a deleted template element of the input, whose
+//       content holds markers, is kept, see isInertTemplate), and so is the svg foreignObject or MathML mtext
 //       marked "del" that holds only such a template (the inert container in foreign content,
 //       9B.6); elements with data-diff-node="del" are kept.
 //     - after: marker <del> elements, elements with data-diff-node="del" and inert templates are
@@ -127,6 +128,25 @@ function escapeText(text){
 }
 
 /**
+ * Whether a template marked deleted is the inert container of deleted markup (see inertMarkup in
+ * js/htmldiff.js) rather than a deleted template element of the input. The container holds the
+ * deleted markup as written, so no marker is inside it; a deleted template element's content
+ * is rendered as a deletion, its text in marker <del> elements and its elements marked "del"
+ * (Phase 11). An empty one is a template element: the container always holds markup.
+ */
+function isInertTemplate(node, operationIndexAttribute){
+    function holdsMarker(parent){
+        return childrenOf(parent).some(function(child){
+            return child.tagName && (attributeValue(child, DIFF_NODE_ATTRIBUTE) !== null ||
+                ((child.nodeName === 'del' || child.nodeName === 'ins') &&
+                    attributeValue(child, operationIndexAttribute) !== null) ||
+                holdsMarker(child));
+        });
+    }
+    return childrenOf(node).length > 0 && !holdsMarker(node);
+}
+
+/**
  * Whether an element is the inert container the diff uses in svg or MathML content: a
  * foreignObject or mtext marked deleted whose only child is a template marked deleted.
  */
@@ -184,7 +204,8 @@ function canonical(node, how){
                     return;
                 }
                 unwrap = true;
-            } else if (name === 'template' && diffNode === 'del'){
+            } else if (name === 'template' && diffNode === 'del' &&
+                    isInertTemplate(current, how.operationIndexAttribute)){
                 if (how.side === 'after'){
                     return;
                 }

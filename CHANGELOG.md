@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.1 — 2026-12-11
+
+### Fixed
+
+- A `template` in a document's head (an HTML5 document that writes no `<head>`, or a written
+  head with `head` left out of the atomic list) was head content only up to its start tag. A
+  change there could split it: deleting the template moved the following `link` and `script`
+  into it (inert), and inserting one as the last head element put a deleted body paragraph
+  inside it (never shown). The template's content and end tag are now head content, the head
+  continues after it, and head content never ends between a start tag and its end tag.
+- A deleted start tag with many renamed attributes (`id`, `on…` handlers, `disabled` on a
+  control, a source's selection attributes) took time quadratic in their number (about 14 s for
+  100,000); it is linear.
+
+### Documentation
+
+- README *Tokens* lists `impliedStart`.
+
 ## 1.0.0 — 2026-12-11
 
 First release as `drew-node-htmldiff`, a maintained fork of `node-htmldiff` 0.9.4

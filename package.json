@@ -2,7 +2,7 @@
     "name": "drew-node-htmldiff",
     "description": "Diff and markup HTML with <ins> and <del> tags. A maintained fork of node-htmldiff (idesis-gmbh/htmldiff.js) that fixes silently dropped changes, unsafe options and structural output.",
     "copyright": "©2026 Andrew Benson (changes in drew-node-htmldiff); ©2022, idesis GmbH; ©2012 The Network Inc. and contributors",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "keywords": [
         "node-htmldiff",
         "htmldiff",

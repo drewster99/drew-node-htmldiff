@@ -1556,6 +1556,14 @@
         var headElement = null;
         // Whether the token being read goes into the head.
         var tokenInHead = false;
+        // The template element opened in the head, if any. Until its end tag (or the end of the
+        // input) closes it, every token goes into the template, and so into the head, and the
+        // head phase does not move on (Review 5): the parser reads its content in "in template"
+        // mode and returns to "in head" after it.
+        var headTemplate = null;
+        function headTemplateOpen(){
+            return headTemplate !== null && headTemplate.onStack;
+        }
         function leaveHead(){
             if (headElement && headElement.onStack){
                 popTo(headElement.index);
@@ -1565,7 +1573,7 @@
         // Moves the phase on for a token in HTML content; returns true if the token is head
         // content handled here.
         function headPhase(name, isStartTag, isWhitespace){
-            if (phase === 'body'){
+            if (phase === 'body' || headTemplateOpen()){
                 return false;
             }
             if (isWhitespace){
@@ -1607,6 +1615,11 @@
             }
             if (TABLE_PART_NAMES.has(name)){
                 return tablePartStartTag(name, position, whole);
+            }
+            if (headTemplateOpen() && (name === 'html' || name === HEAD_TAG_NAME ||
+                    name === 'body')){
+                // Ignored inside a template (the head and the body phase stay as they are).
+                return whole ? null : TagRole.start;
             }
             if (name === 'html'){
                 if (!stack.length){
@@ -2006,7 +2019,7 @@
             }
             if (token.impliedStart){
                 // An implied start (see createImpliedStartToken) is read as its start tag.
-                inHead[index] = false;
+                inHead[index] = headTemplateOpen();
                 roles[index] = htmlStartTag(token.key.slice(1, -1), index, token, false);
                 settle(index, null);
                 continue;
@@ -2014,7 +2027,7 @@
             if (index === endOfTokens){
                 break;
             }
-            tokenInHead = false;
+            tokenInHead = headTemplateOpen();
             var selectMode = inSelectMode();
             var selectContainer = selectMode ? current().family.position : -1;
             var top = current();
@@ -2046,13 +2059,18 @@
                 } else {
                     headPhase(tag.name, true, false);
                     roles[index] = htmlStartTag(tag.name, index, token, false);
+                    if (tag.name === 'template' && tokenInHead && !headTemplateOpen() &&
+                            roles[index] === TagRole.start){
+                        headTemplate = current();
+                    }
                     keepsSelectContext = tag.name === 'option' || tag.name === 'optgroup' ||
                         tag.name === 'select';
                 }
             } else if (tag){
                 roles[index] = TagRole.end;
                 endTagName = tag.name;
-                var beforeBody = phase !== 'body' && tag.name !== 'br' && tag.name !== 'body' &&
+                var beforeBody = phase !== 'body' && !headTemplateOpen() && tag.name !== 'br' &&
+                    tag.name !== 'body' &&
                     tag.name !== 'html' && (tag.name !== HEAD_TAG_NAME || phase !== 'inHead');
                 if (beforeBody){
                     // Before the body the parser ignores end tags but these.
@@ -5475,9 +5493,12 @@
         var attributes = startTag.attributes;
         var isControl = SUBMITTING_CONTROL_TAG_NAMES.has(startTag.name);
         var isSource = startTag.name === 'source';
-        var tagEnd = startTag.end;
-        // From the last, so that the earlier positions still hold.
-        for (var index = attributes.length - 1; index >= 0; index--){
+        // One pass over the attributes in source order, collecting the pieces and joining them
+        // once: splicing each renamed name into the whole string is quadratic in the number of
+        // renamed attributes (Review 5).
+        var pieces = [];
+        var copiedTo = 0;
+        for (var index = 0; index < attributes.length; index++){
             var attribute = attributes[index];
             var name = attribute.name;
             var renamed = name === 'id' ? DELETED_ID_ATTRIBUTE :
@@ -5486,16 +5507,17 @@
                     (isSource && SOURCE_SELECTION_ATTRIBUTE_NAMES.has(name))) ?
                     DELETED_ATTRIBUTE_PREFIX + name : null;
             if (renamed !== null){
-                string = string.slice(0, attribute.nameStart) + renamed +
-                    string.slice(attribute.nameEnd);
-                tagEnd += renamed.length - (attribute.nameEnd - attribute.nameStart);
+                pieces.push(string.slice(copiedTo, attribute.nameStart), renamed);
+                copiedTo = attribute.nameEnd;
             }
         }
         if (isControl){
-            var insertAt = tagEnd - (startTag.selfClosing ? 2 : 1);
-            string = string.slice(0, insertAt) + ' disabled' + string.slice(insertAt);
+            var insertAt = startTag.end - (startTag.selfClosing ? 2 : 1);
+            pieces.push(string.slice(copiedTo, insertAt), ' disabled');
+            copiedTo = insertAt;
         }
-        return string;
+        pieces.push(string.slice(copiedTo));
+        return pieces.join('');
     }
 
     /**
@@ -6128,6 +6150,15 @@
         for (var index = start; index < end; index++){
             if (structure.inHead[index] || isWholeHead(tokens[index])){
                 found = index + 1;
+            }
+        }
+        // Never between a start tag and its end tag (Review 5): what is written at the split
+        // (held-back deleted body content, the after document's head content) would go inside
+        // the element. An element that starts in the head part ends in it.
+        for (var position = start; position < found; position++){
+            var partner = structure.partners[position];
+            if (partner >= found){
+                found = Math.min(partner + 1, end);
             }
         }
         return found;
