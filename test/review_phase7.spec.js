@@ -6,6 +6,7 @@
 describe('Review fixes, Phase 7: balanced change regions', function(){
     var diff = require('../js/htmldiff');
     var structure = require('./helpers/structure');
+    var timing = require('./helpers/timing');
     var nestingErrors = structure.nestingErrors;
     var expectBothSidesRebuilt = structure.expectBothSidesRebuilt;
 
@@ -270,7 +271,7 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
         });
 
         it('should widen in time linear in the number of tokens', function(){
-            this.timeout(30000);
+            this.timeout(60000);
             function paragraphs(count, tag){
                 var html = [];
                 for (var i = 0; i < count; i++){
@@ -279,15 +280,27 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
                 }
                 return html.join('');
             }
-            var before = '<section>' + paragraphs(4000, 'p') + '</section>';
-            var after = '<article>' + paragraphs(4000, 'div') + '</article>';
-            var beforeTokens = diff.htmlToTokens(before);
-            var afterTokens = diff.htmlToTokens(after);
-            var start = Date.now();
+            function renamedTokens(count){
+                return {
+                    before: diff.htmlToTokens('<section>' + paragraphs(count, 'p') + '</section>'),
+                    after: diff.htmlToTokens('<article>' + paragraphs(count, 'div') + '</article>')
+                };
+            }
+            var tokens = renamedTokens(4000);
+            var beforeTokens = tokens.before;
+            var afterTokens = tokens.after;
 
             var ops = diff.calculateOperations(beforeTokens, afterTokens);
 
-            expect(Date.now() - start).to.be.below(2000);
+            // Time is checked by its growth (see helpers/timing.js): the absolute limit of
+            // 2,000 ms failed at load averages of 65-80. Quadrupling the input: linear work about
+            // ×4, quadratic ×16.
+            timing.expectGrowthBelow(function(size){
+                var sized = renamedTokens(size);
+                return function(){
+                    diff.calculateOperations(sized.before, sized.after);
+                };
+            }, 1000, 4, 8);
             expect(ops).to.eql([{action: 'replace', startInBefore: 0,
                 endInBefore: beforeTokens.length - 1, startInAfter: 0,
                 endInAfter: afterTokens.length - 1}]);

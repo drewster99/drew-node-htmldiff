@@ -1,6 +1,7 @@
 // Regression tests for Phase 1 of docs/plans/2026-12-11-review-fixes.md: caller options.
 describe('Review fixes, Phase 1: caller options', function(){
     var diff;
+    var timing = require('./helpers/timing');
 
     beforeEach(function(){
         diff = require('../js/htmldiff');
@@ -98,12 +99,15 @@ describe('Review fixes, Phase 1: caller options', function(){
         });
 
         it('should reject a backtracking pattern quickly', function(){
-            var started = Date.now();
-
-            expect(function(){
-                diff('<aaaaaaaaaaaaaaaaaaaaaaaaaaaaab>', '<b>', null, null, '(a|aa)+');
-            }).to.throw(TypeError, /atomicTags/);
-            expect(Date.now() - started).to.be.below(100);
+            // Best of three, so that a busy machine does not fail the test; matching this
+            // input against /(a|aa)+/ backtracks for about 45 ms, rejecting it takes far less
+            // than a millisecond.
+            var best = timing.bestOfThree(function(){
+                expect(function(){
+                    diff('<aaaaaaaaaaaaaaaaaaaaaaaaaaaaab>', '<b>', null, null, '(a|aa)+');
+                }).to.throw(TypeError, /atomicTags/);
+            });
+            expect(best).to.be.below(20);
         });
 
         it('should reject "x.note" instead of matching x-note', function(){

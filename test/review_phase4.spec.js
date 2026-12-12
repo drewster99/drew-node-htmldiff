@@ -4,6 +4,7 @@ var path = require('path');
 
 describe('Review fixes, Phase 4: matching memory and time', function(){
     var diff;
+    var timing = require('./helpers/timing');
     var libraryPath = path.join(__dirname, '..', 'js', 'htmldiff.js');
 
     /**
@@ -31,13 +32,19 @@ describe('Review fixes, Phase 4: matching memory and time', function(){
 
     describe('4.1 segments are index ranges; a Match keeps no segment', function(){
         it('should diff a 62 KB repeated-word change in bounded time and memory', function(){
-            this.timeout(30000);
+            this.timeout(60000);
             var input = repeatedWordChange(8000);
-            var start = Date.now();
 
             var result = diff(input.before, input.after);
 
-            expect(Date.now() - start).to.be.below(10000);
+            // Time is checked by its growth (see helpers/timing.js): an absolute limit failed on a
+            // heavily loaded machine. Quadrupling the input: linear work about ×4, quadratic ×16.
+            timing.expectGrowthBelow(function(size){
+                var sized = repeatedWordChange(size);
+                return function(){
+                    diff(sized.before, sized.after);
+                };
+            }, 2000, 4, 8);
             expect(count(/<del data-operation-index="\d+">X<\/del>/g, result)).to.equal(8000);
             expect(count(/<ins data-operation-index="\d+">Y<\/ins>/g, result)).to.equal(8000);
             expect(count(/<(ins|del)\b/g, result)).to.equal(16000);

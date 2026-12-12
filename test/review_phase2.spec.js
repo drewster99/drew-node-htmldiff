@@ -1,6 +1,7 @@
 // Regression tests for Phase 2 of docs/plans/2026-12-11-review-fixes.md: the tokenizer.
 describe('Review fixes, Phase 2: tokenizer', function(){
     var diff;
+    var timing = require('./helpers/timing');
 
     function strings(html, atomicTags){
         return diff.htmlToTokens(html, atomicTags).map(function(token){
@@ -148,10 +149,12 @@ describe('Review fixes, Phase 2: tokenizer', function(){
         it('should tokenize many unclosed atomic start tags in linear time', function(){
             this.timeout(60000);
             var html = new Array(20001).join('<a>x');
-            var started = Date.now();
 
-            expect(diff.htmlToTokens(html).length).to.equal(40000);
-            expect(Date.now() - started).to.be.below(1000);
+            // Best of three, so that a busy machine does not fail the test; linear work takes
+            // about 30 ms here, the quadratic tokenizer took seconds at this size.
+            expect(timing.bestOfThree(function(){
+                expect(diff.htmlToTokens(html).length).to.equal(40000);
+            })).to.be.below(1000);
         });
     });
 
@@ -277,12 +280,16 @@ describe('Review fixes, Phase 2: tokenizer', function(){
     describe('2.8 tokenizer time is linear', function(){
         this.timeout(60000);
 
+        // Best of three, so that a busy machine does not fail the test; linear work takes at
+        // most about 35 ms on these inputs, the quadratic tokenizer took 4.6 to 8.8 s.
         function tokenizesQuickly(html, tokenCount){
-            var started = Date.now();
-            var tokens = diff.htmlToTokens(html);
+            var tokens;
+            var best = timing.bestOfThree(function(){
+                tokens = diff.htmlToTokens(html);
+            });
 
             expect(tokens.length).to.equal(tokenCount);
-            expect(Date.now() - started).to.be.below(1000);
+            expect(best).to.be.below(1000);
             return tokens;
         }
 

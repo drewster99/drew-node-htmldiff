@@ -468,6 +468,116 @@ Phase 7's structural property gained 9 pairs (all 9 failed before).
 | 8C.1 | Autojunk regression: ranges made only of popular tokens shown wholly replaced (a Yes/No table: 16 → 1,455 cells marked; 120 repeated words) (C2-12, K2-3) | Peel equal prefix/suffix of every range before matching; a range of 200+ tokens with no match under the popular rule is retried with popular tokens allowed to start |
 | 8C.2 | Matching time grows 4–8× per doubling (138 KB: 10.7 s; 275 KB: 43 s with every 10th paragraph replaced) (K2-4, C2) | Anchor large ranges first with tokens unique in both sides (patience-diff anchors, longest increasing subsequence), then run the existing matcher between anchors. Measure the growth; target near-linear on typical documents |
 
+Result: 8C.1 and 8C.2 are fixed in `findMatchingBlocks`; `findBestMatch`, the popular-token rule
+and rendering are unchanged. Each range is handled in three steps:
+1. 8C.1 peel: in a range of 200 or more after tokens (where popular tokens may not start a
+   match) the equal prefix and suffix are matches. Decision: not below 200 — there every key may
+   start a match and the longest-match search already finds them; peeling there only changed
+   which of two equal matches won (an equal suffix `</p>` taken from a later paragraph, so two
+   existing `renderOperations` tests and a ported Ruby test would have changed for the worse).
+2. 8C.2 anchors (`findAnchors`), for a range of 1,000 or more tokens on either side
+   (`ANCHORED_RANGE_MINIMUM_TOKENS`): tokens unique in both sides, reduced to a longest increasing
+   subsequence; each anchor is extended over the equal tokens around it (`anchorMatches`), and
+   the gaps are ranges. Whitespace and implied end tokens never anchor (their keys still count).
+   Decisions beyond the row, each forced by a measured failure:
+   - Runs as anchors (`ANCHOR_KINDS`): when single tokens are not good enough, unique runs of 4,
+     then 16 tokens, then runs of 16 occurring equally often (≤ 8 times) in both sides, paired
+     in order. Filler text from a 70-word vocabulary has almost no unique token (2.3 s at 141 KB,
+     83 s at 563 KB with single-token anchors only); a document whose paragraphs all occur twice
+     has no unique run at all. Runs are hashed from per-key numbers (`numberKeys`, `runHash`);
+     every kept pair is compared key by key, so a hash collision can only lose an anchor.
+   - "Good enough" (`GOOD_ANCHORED_SHARE`): anchors whose matches cover a quarter of the shorter
+     side. In the doubled document two rare words were the only unique tokens and tied the start
+     of one document to the middle of the other; the coverage test rejects such sets.
+   - Strong anchors (`strongAnchorMatches`): when anchors with matches of 16+ tokens are good
+     enough, only they split the range. In App Review Guidelines 2025-06 → 2025-11 the word
+     "Creator", moved from a deleted sentence to a new one, was unique in both sides; anchoring it
+     showed section 1.2.1 wholly replaced (327 unchanged tokens marked). Short anchors are left to
+     the longest-match search inside the (small) gap. Pinned by a synthetic test.
+   - Threshold 1,000: below it the longest-match search runs unbudgeted; its worst range
+     (490 repeated words with edits) costs 58 ms at 1,000 and 5.1 s at 4,000; at 250 the budget
+     replaced such ranges whole. On the real data and the shapes below 250–4,000 gave the same
+     output and times within noise, and no baseline case changed at any of them.
+3. Otherwise `findBestMatch`, and 8C.1's retry: a range of 200+ after tokens with no match under
+   the popular rule is searched again with popular tokens allowed to start.
+- Work budget (decision; the row allowed one if needed): adversarial shapes without anchors
+  stayed quadratic or worse — one word repeated with 40 edits: 2,000 words 7.3 s, 4,000 words
+  66 s; two-word text 16,000 words 16 s; 200 blocks of 480 repeated words, each below the
+  anchoring size, 10 s. `WORK_BUDGET_PER_TOKEN` = 64 units per token of both documents, charged
+  for start candidates in large unanchored ranges, for every retry search, and for anchor
+  searches that find no good anchors. Once spent, large unanchored ranges and retries are
+  skipped: such a range has no matches, so `calculateOperations` makes it one change and the
+  Phase 7 balancing makes it balanced (the same treatment those ranges had before 8C.1).
+  Budget used: typical documents and every real document except two ≈ 0; the most, 46 units
+  per token, by HIG shareplay (heavily rewritten). The fallback is pinned by a rebuild test.
+- `sortedMatches` now joins matches that touch in both documents (one unchanged run, one match).
+- Matching baseline: 0 of 170 cases changed (every case is below the anchoring size or peels to
+  the same matches), so `matching_baseline.json` was not regenerated.
+
+Measured (`diff`, Node 22, best of 3 in a fresh process, load average 7–10; before = `64619ea`,
+after = 8C; every run marked every change; markers equal unless noted):
+
+| Input | Size | Before | After |
+|---|---|---|---|
+| Every 10th paragraph replaced, filler (70 words) × 200 | 36 KB | 130 ms | 12 ms |
+| × 400 | 70 KB | 484 ms | 24 ms |
+| × 800 | 141 KB | 1,767 ms | 55 ms |
+| × 1,600 | 281 KB | 8,354 ms | 100 ms |
+| × 3,200 | 563 KB | 72,151 ms | 196 ms |
+| Every 10th paragraph replaced, prose (600 words, skewed) × 200 | 38 KB | 65 ms | 13 ms |
+| × 400 | 76 KB | 193 ms | 21 ms |
+| × 800 | 151 KB | 583 ms | 42 ms |
+| × 1,600 | 301 KB | 2,210 ms | 86 ms |
+| × 3,200 | 605 KB | 16,088 ms | 250 ms |
+| `w0 X w1 X …` → `… Y`, k = 2,000 | 15 KB | 92 ms | 6 ms |
+| k = 4,000 | 30 KB | 342 ms | 16 ms |
+| k = 8,000 | 61 KB | 1,306 ms | 23 ms |
+| k = 16,000 | 130 KB | 6,230 ms | 65 ms |
+| `<p>Paragraph N is a draft.</p>` × 512, draft → final | 16 KB | 19 ms | 4 ms |
+| × 1,024 | 32 KB | 67 ms | 7 ms |
+| × 2,048 | 65 KB | 249 ms | 19 ms |
+| × 4,096 | 131 KB | 976 ms | 27 ms |
+| Paragraphs twice each, every 10th second copy replaced, × 400 | 151 KB | 1,008 ms | 63 ms |
+| × 1,600 | 609 KB | 14,039 ms | 291 ms |
+| Paragraph order reversed × 1,600 | 303 KB | 926 ms | 290 ms (`<ins>` 1,616 → 1,599; budget spent) |
+| One word × 2,000 / 4,000 / 8,000, every 50th changed | 4–16 KB | 2 / 3 / 5 ms | 23 / 46 / 86 ms (both: one whole replacement; budget spent) |
+| Two words at random × 4,000, 1% changed | 8 KB | 3 ms (one whole replacement) | 8 ms (40 insertions, 38 deletions) |
+| Two words × 16,000 | 31 KB | 13 ms | 62 ms (both one whole replacement; budget spent) |
+| 200 blocks of 480 repeated words with edits | 189 KB | — | 880 ms (329 insertions; budget spent) |
+| DPLA v1 → v2 | 184 K tokens | 1,911 ms | 104 ms |
+
+Growth from the smallest to the largest typical input is ×1.7–2.3 per doubling (near-linear); the
+step in the prose rows between 1,600 and 3,200 paragraphs is where single words stop being unique
+and runs are hashed (linear beyond it). Quality: the Yes/No table (30/100/300 rows, 5 columns, 2
+cells edited) marks exactly the 2 edited cells (before: 65/205/605 with this generator; the
+reviewer's 105/455/1,455; commit `1bf10c1` 2); 3,000 common words with 2 edits: 2 words deleted
+(before 1,201); `"x ".repeat(120) + "A"` → `+ "B"`: only A and B marked.
+
+Tests: `test/review_phase8c.spec.js` (36 cases). Against `64619ea` 24 of 34 failed (the run
+before the blocks cases were added); the 10 that passed pin behaviour that held (rebuild of each
+shape, one match per unchanged run, the "Creator" case — which failed with single-token anchors
+before strong anchors were added — and the growth of shapes the old matcher replaced whole).
+Growth tests compare the best of 3 runs at sizes n and 4n (linear ≈ ×4, quadratic ≈ ×16; bound
+×8) through `test/helpers/timing.js`. Existing timing tests changed (standing permission), none
+loosened in what they detect:
+- Growth ratio instead of an absolute limit: Phase 4 62 KB repeated-word (10 s), Phase 4.3
+  512 paragraphs (1 s) and repeated-word (5 s), Phase 7 widening (2 s; failed at load 65–80).
+- Best of 3 with the same limit: Phase 2 unclosed atomic tags and 2.8 tokenizer (1 s), Phase 3
+  key computation (100 ms), Phase 8A comments in a word (1 s).
+- Phase 1 backtracking pattern: best of 3, limit 100 → 20 ms — matching that input against
+  `(a|aa)+` backtracks for about 45 ms, so the old limit could not detect it.
+
+Real data: DPLA v1 → v2 `del 23 wifi dels 11`, `<ins>` 45, 101–104 ms (was 1.9 s); one
+difference: the deleted "FOSS" paragraph's change takes the newline after it instead of the one
+before (a one-token slide; same text marked). All snapshot pairs (66 documents; 2 DPLA snapshots
+without `.main-content` skipped): 50.2 s → 1.7 s in all; 22 outputs changed, all 66 properly
+nested, both documents rebuilt from every output, and no change between snapshots lost: 20 mark
+exactly the same text (whitespace or one token at a change's edge moved; `<ins>`/`<del>` counts
+equal, unchanged-token counts equal except DPLA 2026-06-08, one whitespace token inside a
+replacement), 2 mark less: Enterprise Agreement 2026-10-14 (146 more unchanged tokens shown
+unchanged; `<ins>` 170 → 182, `<del>` 206 → 218 as large replacements split) and HIG shareplay
+(17 more; `<ins>`/`<del>` +5 each). No document's `<ins>` or `<del>` count decreased.
+
 ### 8D — API, CLI, packaging, docs
 | # | Finding | Fix |
 |---|---|---|

@@ -7,6 +7,7 @@ describe('Review fixes, Phase 4.3: popular tokens do not start matches', functio
     // Since Phase 7 every change is a balanced fragment, so both sides are rebuilt with their
     // structure; see the helper for the documented losses.
     var structure = require('./helpers/structure');
+    var timing = require('./helpers/timing');
     var expectBothSidesRebuilt = structure.expectBothSidesRebuilt;
     var randomDocumentPair = structure.randomDocumentPair;
 
@@ -120,14 +121,21 @@ describe('Review fixes, Phase 4.3: popular tokens do not start matches', functio
 
     describe('time and markers', function(){
         it('should diff 512 changed paragraphs quickly and mark every change', function(){
-            this.timeout(30000);
+            this.timeout(60000);
             var before = paragraphs(512, 'draft');
             var after = paragraphs(512, 'final');
-            var start = Date.now();
 
             var result = diff(before, after);
 
-            expect(Date.now() - start).to.be.below(1000);
+            // Time is checked by its growth (see helpers/timing.js): an absolute limit failed on a
+            // heavily loaded machine. Quadrupling the input: linear work about ×4, quadratic ×16.
+            timing.expectGrowthBelow(function(size){
+                var sizedBefore = paragraphs(size, 'draft');
+                var sizedAfter = paragraphs(size, 'final');
+                return function(){
+                    diff(sizedBefore, sizedAfter);
+                };
+            }, 512, 4, 8);
             expect(count(/<del data-operation-index="\d+">draft\.<\/del>/g, result)).to.equal(512);
             expect(count(/<ins data-operation-index="\d+">final\.<\/ins>/g, result)).to.equal(512);
             expect(count(/<(ins|del)\b/g, result)).to.equal(1024);
@@ -150,13 +158,18 @@ describe('Review fixes, Phase 4.3: popular tokens do not start matches', functio
 
         it('should diff the 62 KB repeated-word change within its bound and mark every change',
                 function(){
-            this.timeout(30000);
+            this.timeout(60000);
             var input = repeatedWordChange(8000);
-            var start = Date.now();
 
             var result = diff(input.before, input.after);
 
-            expect(Date.now() - start).to.be.below(5000);
+            // Time is checked by its growth, as above.
+            timing.expectGrowthBelow(function(size){
+                var sized = repeatedWordChange(size);
+                return function(){
+                    diff(sized.before, sized.after);
+                };
+            }, 2000, 4, 8);
             expect(count(/<del data-operation-index="\d+">X<\/del>/g, result)).to.equal(8000);
             expect(count(/<ins data-operation-index="\d+">Y<\/ins>/g, result)).to.equal(8000);
             expect(count(/<(ins|del)\b/g, result)).to.equal(16000);

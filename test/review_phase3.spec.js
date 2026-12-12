@@ -1,6 +1,7 @@
 // Regression tests for Phase 3 of docs/plans/2026-12-11-review-fixes.md: comparison keys.
 describe('Review fixes, Phase 3: comparison keys', function(){
     var diff;
+    var timing = require('./helpers/timing');
     var key;
 
     function keysOf(html, atomicTags){
@@ -211,10 +212,12 @@ describe('Review fixes, Phase 3: comparison keys', function(){
     describe('key computation time is linear', function(){
         this.timeout(60000);
 
+        // Best of three, so that a busy machine does not fail the test; linear work takes about
+        // a millisecond on these tokens.
         function keysQuickly(token){
-            var started = Date.now();
-            key(token);
-            expect(Date.now() - started).to.be.below(100);
+            expect(timing.bestOfThree(function(){
+                key(token);
+            })).to.be.below(100);
         }
 
         var long = repeated('x', 200000);

@@ -6,6 +6,7 @@
 describe('Review fixes, Phase 8A: tokenizer', function(){
     var diff = require('../js/htmldiff');
     var structure = require('./helpers/structure');
+    var timing = require('./helpers/timing');
     var nestingErrors = structure.nestingErrors;
     var expectBothSidesRebuilt = structure.expectBothSidesRebuilt;
     var key = diff.findMatchingBlocks.getKeyForToken;
@@ -153,10 +154,12 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
         it('should key a word holding many comments in linear time', function(){
             this.timeout(60000);
             var html = new Array(50001).join('a<!---->');
-            var started = Date.now();
 
-            expect(diff.htmlToTokens(html)[0].key).to.equal(new Array(50001).join('a'));
-            expect(Date.now() - started).to.be.below(1000);
+            // Best of three, so that a busy machine does not fail the test; linear work takes
+            // about 20 ms here.
+            expect(timing.bestOfThree(function(){
+                expect(diff.htmlToTokens(html)[0].key).to.equal(new Array(50001).join('a'));
+            })).to.be.below(1000);
         });
 
         it('should drop a comment that ends a word', function(){

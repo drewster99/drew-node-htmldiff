@@ -1697,15 +1697,19 @@
     }
 
     /**
-     * Puts the matches found by findMatchingBlocks in document order. Each match is found in its
-     * own segment, and the segments left and right of a match are disjoint from it in both
-     * documents, so matches never cross and sorting by position in the before document orders
-     * them in both documents. Sorting once replaces inserting each match into an unbalanced
-     * search tree, which walked a chain as long as the matches found so far (quadratic time).
+     * Puts the matches found by findMatchingBlocks in document order and joins matches that
+     * touch in both documents. Each match is found in its own segment, and the segments left and
+     * right of a match are disjoint from it in both documents, so matches never cross and
+     * sorting by position in the before document orders them in both documents. Sorting once
+     * replaces inserting each match into an unbalanced search tree, which walked a chain as long
+     * as the matches found so far (quadratic time). Matches touch when an unchanged run was found
+     * in pieces (an anchor and the equal prefix of the range after it); one run is one match, so
+     * the operations do not depend on how the run was found.
      *
      * @param {Array.<Match>} matches The matches, in the order they were found.
      *
-     * @return {Array.<Match>} The same matches, ordered by position.
+     * @return {Array.<Match>} The matches, ordered by position, none touching another in both
+     *    documents.
      * @throws {Error} If two matches overlap or cross, which only a defect in the matching can
      *    cause.
      */
@@ -1713,18 +1717,26 @@
         var sorted = matches.slice().sort(function(m1, m2){
             return m1.startInBefore - m2.startInBefore;
         });
-        for (var index = 1; index < sorted.length; index++){
-            var previous = sorted[index - 1];
+        var joined = [];
+        for (var index = 0; index < sorted.length; index++){
             var current = sorted[index];
-            if (current.startInBefore <= previous.endInBefore ||
-                    current.startInAfter <= previous.endInAfter){
+            var previous = joined[joined.length - 1];
+            if (previous && (current.startInBefore <= previous.endInBefore ||
+                    current.startInAfter <= previous.endInAfter)){
                 throw new Error('Matches overlap or cross: [' + previous.startInBefore + ', ' +
                     previous.startInAfter + ', ' + previous.length + '] and [' +
                     current.startInBefore + ', ' + current.startInAfter + ', ' +
                     current.length + ']');
             }
+            if (previous && current.startInBefore === previous.endInBefore + 1 &&
+                    current.startInAfter === previous.endInAfter + 1){
+                joined[joined.length - 1] = new Match(previous.startInBefore,
+                    previous.startInAfter, previous.length + current.length);
+            } else {
+                joined.push(current);
+            }
         }
-        return sorted;
+        return joined;
     }
 
     /**
@@ -1826,13 +1838,20 @@
      * provided.
      *
      * @param {Segment} segment The segment in which to look for a match.
+     * @param {Object=} startMap The keys that may start a match, with their after positions;
+     *    startMapInEffect(segment) when omitted. findMatchingBlocks passes the map without
+     *    popular keys removed when a large range has no match otherwise.
+     * @param {boolean=} budgeted Whether each start candidate tried is charged to the
+     *    segment's work budget (see WORK_BUDGET_PER_TOKEN). When the budget runs out the
+     *    search stops, segment.work.exhausted is set and nothing is returned.
      *
      * @return {Match} The best match.
      */
-    function findBestMatch(segment){
+    function findBestMatch(segment, startMap, budgeted){
         var beforeTokens = segment.beforeTokens;
-        var startMap = startMapInEffect(segment);
+        startMap = startMap || startMapInEffect(segment);
         var bestMatch = null;
+        var work = segment.work;
 
         // Iterate through the entire before range to find the best match.
         for (var beforeIndex = segment.beforeStart; beforeIndex < segment.beforeEnd;
@@ -1863,6 +1882,13 @@
                     position < afterTokenLocations.length &&
                     afterTokenLocations[position] < segment.afterEnd;
                     position++){
+                if (budgeted){
+                    work.used++;
+                    if (work.used > work.limit){
+                        work.exhausted = true;
+                        return null;
+                    }
+                }
                 // getFullMatch will see how far the current token match will go in both
                 // beforeTokens and afterTokens.
                 var bestMatchLength = bestMatch ? bestMatch.length : 0;
@@ -1970,6 +1996,12 @@
             afterTokens: afterTokens,
             startMap: createStartMap(afterMap, findPopularKeys(afterTokens, afterMap)),
             shortRangeStartMap: createStartMap(afterMap, new Set()),
+            keyNumbers: numberKeys(beforeTokens, afterTokens),
+            work: {
+                used: 0,
+                limit: WORK_BUDGET_PER_TOKEN * (beforeTokens.length + afterTokens.length),
+                exhausted: false
+            },
             beforeStart: beforeIndex,
             beforeEnd: beforeTokens.length,
             afterStart: afterIndex,
@@ -1997,6 +2029,8 @@
             afterTokens: segment.afterTokens,
             startMap: segment.startMap,
             shortRangeStartMap: segment.shortRangeStartMap,
+            keyNumbers: segment.keyNumbers,
+            work: segment.work,
             beforeStart: beforeStart,
             beforeEnd: beforeEnd,
             afterStart: afterStart,
@@ -2005,44 +2039,557 @@
     }
 
     /**
+     * Ranges with at least this many tokens on either side are split at anchors (findAnchors)
+     * before findBestMatch searches them. findBestMatch rescans its whole range for every match
+     * it finds, so its time grows with the square of the range; held below this size, each range
+     * costs a bounded amount and the ranges together cost time linear in the input. Smaller
+     * ranges keep the longest-match search, which, unlike anchors, prefers long unchanged runs
+     * over single unique tokens; most edits of typical documents fall into ranges this small,
+     * so their matching is the same as before anchors existed. See row 8C.2 of the plan for the
+     * measurements behind the value.
+     */
+    var ANCHORED_RANGE_MINIMUM_TOKENS = 1000;
+
+    /**
+     * The work budget of the searches whose time grows with the square of their range, in
+     * units per token of the two documents together: findBestMatch in ranges of
+     * ANCHORED_RANGE_MINIMUM_TOKENS or more that have no anchors, findBestMatch's second search
+     * with popular tokens allowed to start (in a range of any size), each counted per start
+     * candidate tried, and anchor searches that find no good anchors (findAnchors). Ranges with
+     * no token and no run of tokens unique in both sides (one word repeated with scattered
+     * edits, text of two words) made these searches cost seconds: 2,000 repeated words with 40
+     * edits took 7 s, 4,000 took 66 s, and 200 blocks of 480 repeated words, each block below
+     * ANCHORED_RANGE_MINIMUM_TOKENS, took 10 s. Once the budget is spent, large ranges without
+     * anchors and the second searches are skipped: such a range becomes one change, which
+     * balanceOperations makes balanced like any other, as all of them were before row 8C.1.
+     * The real-data checks of row 8C.2 used at most 46 units per token (a heavily rewritten
+     * page of the Human Interface Guidelines), and typical documents almost none.
+     */
+    var WORK_BUDGET_PER_TOKEN = 64;
+
+    /**
+     * Counts the tokens at the start of a segment that are equal in both documents.
+     *
+     * @param {Segment} segment The segment.
+     *
+     * @return {number} The length of the equal prefix.
+     */
+    function equalPrefixLength(segment){
+        var length = 0;
+        var limit = Math.min(segment.beforeEnd - segment.beforeStart,
+            segment.afterEnd - segment.afterStart);
+        while (length < limit && segment.beforeTokens[segment.beforeStart + length].key ===
+                segment.afterTokens[segment.afterStart + length].key){
+            length++;
+        }
+        return length;
+    }
+
+    /**
+     * Counts the tokens at the end of a segment that are equal in both documents, not counting
+     * tokens of the equal prefix.
+     *
+     * @param {Segment} segment The segment.
+     * @param {number} prefixLength The length of the segment's equal prefix.
+     *
+     * @return {number} The length of the equal suffix.
+     */
+    function equalSuffixLength(segment, prefixLength){
+        var length = 0;
+        var limit = Math.min(segment.beforeEnd - segment.beforeStart,
+            segment.afterEnd - segment.afterStart) - prefixLength;
+        while (length < limit && segment.beforeTokens[segment.beforeEnd - 1 - length].key ===
+                segment.afterTokens[segment.afterEnd - 1 - length].key){
+            length++;
+        }
+        return length;
+    }
+
+    /**
+     * The kinds of anchor findAnchors tries in turn, each a run length in tokens and the most
+     * times its key may occur in each side. First single tokens unique in both sides, as patience
+     * diff does. Then longer runs, for ranges in which no token is unique (text from a small
+     * vocabulary, such as filler text or a table of Yes/No cells, where every word recurs
+     * hundreds of times but a run of a few words seldom does). Last, runs that occur equally
+     * often, at most 8 times, in both sides, paired in order (the first occurrence in one side
+     * with the first in the other, and so on): a document whose paragraphs are repeated, such as
+     * boilerplate, has no unique run at all. Each try costs time linear in the range times the
+     * run length.
+     */
+    var ANCHOR_KINDS = [
+        {runLength: 1, occurrences: 1},
+        {runLength: 4, occurrences: 1},
+        {runLength: 16, occurrences: 1},
+        {runLength: 16, occurrences: 8}
+    ];
+
+    /**
+     * Whether a run of tokens may serve as an anchor: it does not start with whitespace (which
+     * carries no content; the matcher never starts a match on it) and holds no end tag that HTML
+     * implies (a zero-width token the tokenizer adds; it shares its key with the written end
+     * tag, and anchoring on it would tie a document's structure to where it omits end tags).
+     *
+     * @param {Array.<Token>} tokens The token list.
+     * @param {number} start The index of the run's first token.
+     * @param {number} runLength The number of tokens in the run.
+     *
+     * @return {boolean} Whether the run may anchor.
+     */
+    function mayAnchor(tokens, start, runLength){
+        if (tokens[start].key === ' '){
+            return false;
+        }
+        for (var index = start; index < start + runLength; index++){
+            if (tokens[index].implied){
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Numbers the keys of both documents: equal keys get equal numbers. findAnchors hashes runs
+     * of these numbers; joining the keys of every run into a string and mapping the strings
+     * took most of the matching time of a 600 KB document.
+     *
+     * @param {Array.<Token>} beforeTokens All tokens of the before document.
+     * @param {Array.<Token>} afterTokens All tokens of the after document.
+     *
+     * @return {{before: Int32Array, after: Int32Array}} The number of each token's key.
+     */
+    function numberKeys(beforeTokens, afterTokens){
+        var numbers = new Map();
+        function numbered(tokens){
+            var result = new Int32Array(tokens.length);
+            for (var index = 0; index < tokens.length; index++){
+                var key = tokens[index].key;
+                var number = numbers.get(key);
+                if (number === undefined){
+                    number = numbers.size;
+                    numbers.set(key, number);
+                }
+                result[index] = number;
+            }
+            return result;
+        }
+        return {before: numbered(beforeTokens), after: numbered(afterTokens)};
+    }
+
+    /**
+     * Hashes a run of key numbers to a number below 2^53 (two 32-bit multiplicative hashes, one
+     * shortened to 21 bits). A single key is its own number. Different runs can share a hash;
+     * findAnchorsOfKind compares the keys of every pair it keeps, so a collision can only lose
+     * an anchor, never make a false one.
+     *
+     * @param {Int32Array} numbers The key numbers of a document.
+     * @param {number} start The index of the run's first token.
+     * @param {number} runLength The number of tokens in the run.
+     *
+     * @return {number} The run's hash.
+     */
+    function runHash(numbers, start, runLength){
+        if (runLength === 1){
+            return numbers[start];
+        }
+        var first = 0x811c9dc5;
+        var second = 0x9747b28c;
+        for (var index = start; index < start + runLength; index++){
+            first = Math.imul(first ^ numbers[index], 0x01000193);
+            second = Math.imul(second ^ numbers[index], 0x5bd1e995);
+            second ^= second >>> 15;
+        }
+        return (first >>> 0) * 2097152 + (second >>> 11);
+    }
+
+    /**
+     * Whether two runs of tokens have equal keys.
+     *
+     * @param {Segment} segment The segment, for the token lists.
+     * @param {number} beforeStart The before run's first index.
+     * @param {number} afterStart The after run's first index.
+     * @param {number} runLength The number of tokens in each run.
+     *
+     * @return {boolean} Whether the runs are equal.
+     */
+    function runsEqual(segment, beforeStart, afterStart, runLength){
+        for (var offset = 0; offset < runLength; offset++){
+            if (segment.beforeTokens[beforeStart + offset].key !==
+                    segment.afterTokens[afterStart + offset].key){
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Records, for each run hash in a range of tokens, the start indexes of its occurrences, or
+     * null once it occurs more than the given number of times. Every run counts, including those
+     * that may not anchor, so that a count is the true count.
+     *
+     * @param {Int32Array} numbers The key numbers of a document (numberKeys).
+     * @param {number} start The first index of the range.
+     * @param {number} end The index just past the range.
+     * @param {number} runLength The number of tokens in a run.
+     * @param {number} maximum The most occurrences recorded.
+     *
+     * @return {Map.<number, (number|Array.<number>|null)>} Run hash to the start index of its
+     *    only occurrence, its ascending start indexes, or null.
+     */
+    function occurrencesUpTo(numbers, start, end, runLength, maximum){
+        var occurrences = new Map();
+        for (var index = start; index + runLength <= end; index++){
+            var key = runHash(numbers, index, runLength);
+            var indexes = occurrences.get(key);
+            if (indexes === undefined){
+                // Most runs occur once: an index alone until a second occurrence saves
+                // allocating an array per run.
+                occurrences.set(key, index);
+            } else if (typeof indexes === 'number'){
+                occurrences.set(key, maximum > 1 ? [indexes, index] : null);
+            } else if (indexes !== null){
+                if (indexes.length < maximum){
+                    indexes.push(index);
+                } else {
+                    occurrences.set(key, null);
+                }
+            }
+        }
+        return occurrences;
+    }
+
+    /**
+     * Extends anchors into matches: each anchor with the equal tokens around it, up to the
+     * previous anchor's match and the range's ends. An anchor inside the previous one's match
+     * adds nothing. The gaps between these matches are then searched like any range; a gap
+     * holds no token the matches could take, so whitespace next to an anchor, which no match
+     * may start on, is not left unmatched in a gap.
+     *
+     * @param {Segment} segment The segment.
+     * @param {Array.<Array.<number>>} anchors The anchors, in document order.
+     *
+     * @return {Array.<Match>} The matches, in document order, disjoint.
+     */
+    function anchorMatches(segment, anchors){
+        var beforeTokens = segment.beforeTokens;
+        var afterTokens = segment.afterTokens;
+        var matches = [];
+        // The end of the previous match, in each document.
+        var beforeLimit = segment.beforeStart;
+        var afterLimit = segment.afterStart;
+        for (var index = 0; index < anchors.length; index++){
+            var beforeStart = anchors[index][0];
+            var afterStart = anchors[index][1];
+            if (beforeStart < beforeLimit || afterStart < afterLimit){
+                continue;
+            }
+            while (beforeStart > beforeLimit && afterStart > afterLimit &&
+                    beforeTokens[beforeStart - 1].key === afterTokens[afterStart - 1].key){
+                beforeStart--;
+                afterStart--;
+            }
+            var beforeEnd = anchors[index][0] + 1;
+            var afterEnd = anchors[index][1] + 1;
+            while (beforeEnd < segment.beforeEnd && afterEnd < segment.afterEnd &&
+                    beforeTokens[beforeEnd].key === afterTokens[afterEnd].key){
+                beforeEnd++;
+                afterEnd++;
+            }
+            matches.push(new Match(beforeStart, afterStart, beforeEnd - beforeStart));
+            beforeLimit = beforeEnd;
+            afterLimit = afterEnd;
+        }
+        return matches;
+    }
+
+    /**
+     * The share of a range's shorter side that anchors must make equal to be good enough (see
+     * findAnchors and strongAnchorMatches). Coincidental anchors make almost nothing equal (in
+     * a document whose paragraphs all occur twice, two rare words made a few tokens of 80,000
+     * equal); true ones in a document with one paragraph in ten replaced make about half of it
+     * equal even when few words are unique, as in long prose from a small vocabulary.
+     */
+    var GOOD_ANCHORED_SHARE = 0.25;
+
+    /**
+     * The number of tokens that anchors must make equal in a segment to be good enough.
+     *
+     * @param {Segment} segment The segment.
+     *
+     * @return {number} GOOD_ANCHORED_SHARE of the segment's shorter side.
+     */
+    function goodAnchoredLength(segment){
+        return Math.min(segment.beforeEnd - segment.beforeStart,
+            segment.afterEnd - segment.afterStart) * GOOD_ANCHORED_SHARE;
+    }
+
+    /**
+     * The fewest tokens in an anchor's match for the anchor to count as strong (see
+     * strongAnchorMatches): about eight words with the spaces between them.
+     */
+    var STRONG_ANCHOR_MINIMUM_TOKENS = 16;
+
+    /**
+     * Keeps only the strong anchor matches (STRONG_ANCHOR_MINIMUM_TOKENS or more tokens) when
+     * they are good enough (goodAnchoredLength), and otherwise all of them. A token unique in
+     * both sides can still be a coincidence: in an edited paragraph, the word "Creator" of a
+     * deleted sentence was unique in the before range and the word "Creator" of a new sentence
+     * in the after range, and anchoring them split the paragraph so that it was shown wholly
+     * replaced. A short match is the sign of such an anchor; a true one usually sits in a long
+     * unchanged run. Without the short anchors the gaps around an edit are larger, and a gap
+     * below ANCHORED_RANGE_MINIMUM_TOKENS gets the longest-match search, which prefers long
+     * runs. Where the long runs are too few (one change every few words, as in a list of
+     * changed values), all anchors are kept, so the gaps stay small.
+     *
+     * @param {Segment} segment The segment.
+     * @param {Array.<Match>} matches The anchor matches (anchorMatches), in document order.
+     *
+     * @return {Array.<Match>} The matches to split the segment at, in document order.
+     */
+    function strongAnchorMatches(segment, matches){
+        var strong = matches.filter(function(match){
+            return match.length >= STRONG_ANCHOR_MINIMUM_TOKENS;
+        });
+        var strongLength = strong.reduce(function(total, match){
+            return total + match.length;
+        }, 0);
+        var goodLength = goodAnchoredLength(segment);
+        return strongLength >= goodLength ? strong : matches;
+    }
+
+    /**
+     * Counts the tokens that a set of anchors makes equal (see anchorMatches).
+     *
+     * @param {Segment} segment The segment.
+     * @param {Array.<Array.<number>>} anchors The anchors, in document order.
+     *
+     * @return {number} The number of tokens in the anchors' matches.
+     */
+    function anchoredLength(segment, anchors){
+        return anchorMatches(segment, anchors).reduce(function(total, match){
+            return total + match.length;
+        }, 0);
+    }
+
+    /**
+     * Finds the anchors of a segment, as patience diff does: the tokens whose key occurs exactly
+     * once in the before range and once in the after range, reduced to the largest set that is
+     * in the same order in both documents (a longest increasing subsequence of their after
+     * positions, taken in before order). A token unique in both sides almost always marks the
+     * same place in both, and finding them takes time linear in the range, so splitting a large
+     * range at them leaves small ranges for findBestMatch. Whitespace and implied end tags never
+     * anchor (see mayAnchor); their keys still count.
+     *
+     * When single tokens make poor anchors, the further ANCHOR_KINDS are tried, and the kind
+     * whose anchors make the most tokens equal (anchoredLength) is used; an anchor is then the
+     * first token of a run (anchorMatches extends it over the rest).
+     * Single tokens are poor anchors where few are unique and those few are chance
+     * coincidences: in a document whose paragraphs all occur twice, two rare words tied the
+     * start of one document to the middle of the other. The search stops once anchors are good
+     * enough (goodAnchoredLength).
+     *
+     * A search whose anchors are not good enough is charged to the segment's work budget (see
+     * WORK_BUDGET_PER_TOKEN): its parts are searched again, so repeated poor searches could
+     * otherwise cost quadratic time.
+     *
+     * @param {Segment} segment The segment.
+     *
+     * @return {Array.<Array.<number>>} [before index, after index] of each anchor, in document
+     *    order; empty if there is none.
+     */
+    function findAnchors(segment){
+        var cost = 0;
+        var rangeLength = segment.beforeEnd - segment.beforeStart +
+            segment.afterEnd - segment.afterStart;
+        var goodLength = goodAnchoredLength(segment);
+        var best = [];
+        var bestLength = 0;
+        for (var index = 0; index < ANCHOR_KINDS.length; index++){
+            var kind = ANCHOR_KINDS[index];
+            var anchors = findAnchorsOfKind(segment, kind.runLength, kind.occurrences);
+            var length = anchors.length ? anchoredLength(segment, anchors) : 0;
+            if (length > bestLength){
+                best = anchors;
+                bestLength = length;
+            }
+            if (bestLength >= goodLength){
+                return best;
+            }
+            cost += rangeLength * (kind.runLength + 1);
+        }
+        segment.work.used += cost;
+        if (segment.work.used > segment.work.limit){
+            segment.work.exhausted = true;
+        }
+        return best;
+    }
+
+    /**
+     * Finds the anchors of a segment made of runs of the given length whose key occurs equally
+     * often in both sides, at most the given number of times (see findAnchors).
+     *
+     * @param {Segment} segment The segment.
+     * @param {number} runLength The number of tokens in a run.
+     * @param {number} maximumOccurrences The most times a run's key may occur in each side.
+     *
+     * @return {Array.<Array.<number>>} [before index, after index] of each anchor's first token,
+     *    in document order.
+     */
+    function findAnchorsOfKind(segment, runLength, maximumOccurrences){
+        var beforeTokens = segment.beforeTokens;
+        var afterTokens = segment.afterTokens;
+        var numbers = segment.keyNumbers;
+        var inBefore = occurrencesUpTo(numbers.before, segment.beforeStart, segment.beforeEnd,
+            runLength, maximumOccurrences);
+        var inAfter = occurrencesUpTo(numbers.after, segment.afterStart, segment.afterEnd,
+            runLength, maximumOccurrences);
+        var pairs = [];
+        inBefore.forEach(function(beforeOccurrences, key){
+            var afterOccurrences = inAfter.get(key);
+            if (beforeOccurrences === null || afterOccurrences === null ||
+                    afterOccurrences === undefined){
+                return;
+            }
+            var beforeIndexes = typeof beforeOccurrences === 'number' ? [beforeOccurrences] :
+                beforeOccurrences;
+            var afterIndexes = typeof afterOccurrences === 'number' ? [afterOccurrences] :
+                afterOccurrences;
+            if (afterIndexes.length !== beforeIndexes.length){
+                return;
+            }
+            for (var occurrence = 0; occurrence < beforeIndexes.length; occurrence++){
+                if (mayAnchor(beforeTokens, beforeIndexes[occurrence], runLength) &&
+                        mayAnchor(afterTokens, afterIndexes[occurrence], runLength) &&
+                        runsEqual(segment, beforeIndexes[occurrence], afterIndexes[occurrence],
+                            runLength)){
+                    pairs.push([beforeIndexes[occurrence], afterIndexes[occurrence]]);
+                }
+            }
+        });
+        pairs.sort(function(first, second){
+            return first[0] - second[0];
+        });
+
+        // Patience sorting: tails[length - 1] is the pair ending the best increasing run of
+        // that length found so far; each pair links to the pair before it in its run.
+        var tails = [];
+        var previous = [];
+        pairs.forEach(function(pair, pairIndex){
+            var low = 0;
+            var high = tails.length;
+            while (low < high){
+                var middle = (low + high) >>> 1;
+                if (pairs[tails[middle]][1] < pair[1]){
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            previous[pairIndex] = low > 0 ? tails[low - 1] : -1;
+            tails[low] = pairIndex;
+        });
+        var anchors = [];
+        for (var at = tails.length ? tails[tails.length - 1] : -1; at >= 0; at = previous[at]){
+            anchors.push(pairs[at]);
+        }
+        return anchors.reverse();
+    }
+
+    /**
      * Finds all the matching blocks within the given segment in the before and after lists of
      * tokens.
      *
+     * Each range is handled in three steps:
+     * 1. In a range of 200 or more after tokens (where popular tokens may not start a match),
+     *    its equal prefix and suffix are matches. A run of popular tokens (difflib's autojunk
+     *    rule, see findPopularKeys) can then still match where it borders the range: without
+     *    this, 120 repeated words before a changed one were all shown replaced.
+     * 2. A range of ANCHORED_RANGE_MINIMUM_TOKENS or more on either side with anchors
+     *    (findAnchors) is split at them: each anchor is a match and each gap between two is a
+     *    range; each anchor's match takes the equal tokens around it (anchorMatches).
+     * 3. Otherwise findBestMatch finds the longest match, and the ranges left and right of it
+     *    follow. In a range of 200 or more after tokens with no match under the popular-token
+     *    rule, the search is repeated with popular tokens allowed to start a match: such a range
+     *    (the middle of a table of Yes/No cells) was otherwise shown wholly replaced. The
+     *    searches in a range of ANCHORED_RANGE_MINIMUM_TOKENS or more (one without anchors),
+     *    and every repeated search, are charged to a work budget (WORK_BUDGET_PER_TOKEN); once
+     *    it is spent, such ranges are left unmatched and searches are not repeated, so those
+     *    ranges become one balanced change each.
+     *
      * @param {Segment} The segment that should be searched for matching blocks.
      *
-     * @return {Array.<Match>} The list of matching blocks in this range.
+     * @return {Array.<Match>} The list of matching blocks in this range, in document order.
      */
     function findMatchingBlocks(segment){
         var matches = [];
-        var match;
         var segments = [segment];
 
-        // Each time the best match is found in a segment, zero, one or two new segments may be
-        // created from the parts of the original segment not included in the match. We will
-        // continue to iterate until all segments have been processed.
+        function pushRange(beforeStart, beforeEnd, afterStart, afterEnd){
+            // A range empty on either side is an insertion or a deletion: nothing can match.
+            if (beforeStart < beforeEnd && afterStart < afterEnd){
+                segments.push(subsegment(segment, beforeStart, beforeEnd, afterStart, afterEnd));
+            }
+        }
+
         while(segments.length){
             segment = segments.pop();
-            match = findBestMatch(segment);
 
-            if (match && match.length){
-                // If there's an unmatched area at the start of the segment, create a new segment
-                // from that area and throw it into the segments array to get processed.
-                if (match.startInBefore > segment.beforeStart &&
-                        match.startInAfter > segment.afterStart){
-                    segments.push(subsegment(segment, segment.beforeStart, match.startInBefore,
-                            segment.afterStart, match.startInAfter));
+            // Below difflib's floor every key may start a match, and the longest-match search
+            // already finds an equal prefix or suffix; peeling there would only change which of
+            // several equal matches wins (an equal suffix "</p>" taken from a later paragraph
+            // than the one the longest-match search pairs it with).
+            var peels = segment.afterEnd - segment.afterStart >= POPULAR_KEYS_MINIMUM_TOKENS;
+            var prefixLength = peels ? equalPrefixLength(segment) : 0;
+            if (prefixLength){
+                matches.push(new Match(segment.beforeStart, segment.afterStart, prefixLength));
+            }
+            var suffixLength = peels ? equalSuffixLength(segment, prefixLength) : 0;
+            if (suffixLength){
+                matches.push(new Match(segment.beforeEnd - suffixLength,
+                    segment.afterEnd - suffixLength, suffixLength));
+            }
+            var beforeStart = segment.beforeStart + prefixLength;
+            var beforeEnd = segment.beforeEnd - suffixLength;
+            var afterStart = segment.afterStart + prefixLength;
+            var afterEnd = segment.afterEnd - suffixLength;
+            if (beforeStart === beforeEnd || afterStart === afterEnd){
+                continue;
+            }
+            segment = subsegment(segment, beforeStart, beforeEnd, afterStart, afterEnd);
+
+            var large = Math.max(beforeEnd - beforeStart, afterEnd - afterStart) >=
+                ANCHORED_RANGE_MINIMUM_TOKENS;
+            if (large && segment.work.exhausted){
+                continue;
+            }
+            if (large){
+                var anchored = strongAnchorMatches(segment,
+                    anchorMatches(segment, findAnchors(segment)));
+                if (anchored.length){
+                    for (var index = 0; index < anchored.length; index++){
+                        var anchor = anchored[index];
+                        matches.push(anchor);
+                        pushRange(beforeStart, anchor.startInBefore, afterStart,
+                            anchor.startInAfter);
+                        beforeStart = anchor.endInBefore + 1;
+                        afterStart = anchor.endInAfter + 1;
+                    }
+                    pushRange(beforeStart, beforeEnd, afterStart, afterEnd);
+                    continue;
                 }
+            }
 
-                // If there's an unmatched area at the end of the segment, create a new segment from
-                // that area and throw it into the segments array to get processed.
-                var rightBeforeStart = match.endInBefore + 1;
-                var rightAfterStart = match.endInAfter + 1;
-                if (rightBeforeStart < segment.beforeEnd && rightAfterStart < segment.afterEnd){
-                    segments.push(subsegment(segment, rightBeforeStart, segment.beforeEnd,
-                            rightAfterStart, segment.afterEnd));
-                }
-
+            if (large && segment.work.exhausted){
+                continue;
+            }
+            var match = findBestMatch(segment, null, large);
+            if (!match && !segment.work.exhausted &&
+                    afterEnd - afterStart >= POPULAR_KEYS_MINIMUM_TOKENS){
+                match = findBestMatch(segment, segment.shortRangeStartMap, true);
+            }
+            if (match){
                 matches.push(match);
+                pushRange(beforeStart, match.startInBefore, afterStart, match.startInAfter);
+                pushRange(match.endInBefore + 1, beforeEnd, match.endInAfter + 1, afterEnd);
             }
         }
 
@@ -3033,6 +3580,7 @@
     diff.htmlToTokens = htmlToTokens;
     diff.findMatchingBlocks = findMatchingBlocks;
     findMatchingBlocks.findBestMatch = findBestMatch;
+    findMatchingBlocks.findAnchors = findAnchors;
     findMatchingBlocks.createMap = createMap;
     findMatchingBlocks.createToken = createToken;
     findMatchingBlocks.createSegment = createSegment;
