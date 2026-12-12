@@ -5,7 +5,7 @@ describe('htmlToTokens', function(){
         diff = require('../js/htmldiff')
         cut = diff.htmlToTokens;
 
-        createToken = diff.findMatchingBlocks.createToken;
+        createToken = diff._internal.findMatchingBlocks.createToken;
         tokenize = function(tokens){
             return tokens.map(function(token){
                 return createToken(token);

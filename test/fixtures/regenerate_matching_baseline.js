@@ -14,8 +14,8 @@ var changed = [];
 cases.forEach(function(testCase, index){
     var beforeTokens = diff.htmlToTokens(testCase.before, testCase.atomicTags);
     var afterTokens = diff.htmlToTokens(testCase.after, testCase.atomicTags);
-    var segment = diff.findMatchingBlocks.createSegment(beforeTokens, afterTokens, 0, 0);
-    var matches = diff.findMatchingBlocks(segment).map(function(match){
+    var segment = diff._internal.findMatchingBlocks.createSegment(beforeTokens, afterTokens, 0, 0);
+    var matches = diff._internal.findMatchingBlocks(segment).map(function(match){
         return [match.startInBefore, match.startInAfter, match.length];
     });
     if (JSON.stringify(matches) !== JSON.stringify(testCase.matches)){

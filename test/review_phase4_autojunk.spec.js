@@ -49,9 +49,9 @@ describe('Review fixes, Phase 4.3: popular tokens do not start matches', functio
 
     beforeEach(function(){
         diff = require('../js/htmldiff');
-        createToken = diff.findMatchingBlocks.createToken;
-        createSegment = diff.findMatchingBlocks.createSegment;
-        findBestMatch = diff.findMatchingBlocks.findBestMatch;
+        createToken = diff._internal.findMatchingBlocks.createToken;
+        createSegment = diff._internal.findMatchingBlocks.createSegment;
+        findBestMatch = diff._internal.findMatchingBlocks.findBestMatch;
     });
 
     describe('findBestMatch', function(){

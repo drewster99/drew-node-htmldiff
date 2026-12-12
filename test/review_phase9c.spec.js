@@ -12,8 +12,8 @@ describe('Review fixes, Phase 9C: matching', function(){
     var diff = require('../js/htmldiff');
     var structure = require('./helpers/structure');
     var expectBothSidesRebuilt = structure.expectBothSidesRebuilt;
-    var createToken = diff.findMatchingBlocks.createToken;
-    var createSegment = diff.findMatchingBlocks.createSegment;
+    var createToken = diff._internal.findMatchingBlocks.createToken;
+    var createSegment = diff._internal.findMatchingBlocks.createSegment;
 
     // Mocha's limit only; these are not timing tests (see the note at the top).
     this.timeout(300000);
@@ -49,7 +49,7 @@ describe('Review fixes, Phase 9C: matching', function(){
     function matchedSegment(input){
         var segment = createSegment(diff.htmlToTokens(input.before),
             diff.htmlToTokens(input.after), 0, 0);
-        diff.findMatchingBlocks(segment);
+        diff._internal.findMatchingBlocks(segment);
         return segment;
     }
 
@@ -59,7 +59,7 @@ describe('Review fixes, Phase 9C: matching', function(){
     }
 
     /**
-     * The reviewer's opening-hours table (K3-3): a weekday and "Open" in every row; the given
+     * The reviewer's opening-hours table (B3-3): a weekday and "Open" in every row; the given
      * number of rows, spread evenly, changed to "Closed".
      */
     function openingHours(rows, changed){
@@ -77,7 +77,7 @@ describe('Review fixes, Phase 9C: matching', function(){
         return {before: html(false), after: html(true)};
     }
 
-    /** The reviewer's list (K3-3): every item the same; every second one changed. */
+    /** The reviewer's list (B3-3): every item the same; every second one changed. */
     function halfChangedList(items){
         function html(withChanges){
             var parts = ['<ul>\n'];
@@ -92,7 +92,7 @@ describe('Review fixes, Phase 9C: matching', function(){
     }
 
     /**
-     * The reviewer's passages (C3-4): two paragraphs, each one word repeated, with the other
+     * The reviewer's passages (A3-4): two paragraphs, each one word repeated, with the other
      * paragraph's word written at the start, middle and end of each. No token is unique, so
      * nothing anchors; 5,012 characters for 1,250 words per paragraph.
      */
@@ -249,11 +249,11 @@ describe('Review fixes, Phase 9C: matching', function(){
         var segment = createSegment(beforeTokens, afterTokens, 0, 0);
         segment.work.used = segment.work.limit + 1;
         segment.work.exhausted = true;
-        var matches = diff.findMatchingBlocks(segment);
+        var matches = diff._internal.findMatchingBlocks(segment);
         return {matches: matches, segment: segment};
     }
 
-    describe('9C.1 every comparison is charged: counted work grows linearly (C3-4)', function(){
+    describe('9C.1 every comparison is charged: counted work grows linearly (A3-4)', function(){
         // Quadrupling the input: linear work grows about 4 times, quadratic work 16 times. The
         // bound leaves room for the n log n parts (anchors are searched again in each gap).
         var FACTOR = 4;
@@ -268,15 +268,15 @@ describe('Review fixes, Phase 9C: matching', function(){
         }
 
         [
-            ['the two repeated-word passages (C3-4)', repeatedWordPassages, 1250],
+            ['the two repeated-word passages (A3-4)', repeatedWordPassages, 1250],
             ['one word repeated with 3 edits', oneWordThreeEdits, 2500],
             ['one word repeated with every 50th changed', oneWordWithEdits, 2000],
             ['two-word text with 1% changed', twoWordText, 4000],
             ['blocks of one repeated word', repeatedWordBlocks, 25],
-            ['the opening-hours table (K3-3)', function(rows){
+            ['the opening-hours table (B3-3)', function(rows){
                 return openingHours(rows, rows / 50);
             }, 250],
-            ['the half-changed list (K3-3)', halfChangedList, 100],
+            ['the half-changed list (B3-3)', halfChangedList, 100],
             ['prose with every 10th paragraph replaced', everyTenthParagraphReplaced, 200],
             ['reversed paragraphs', reversedParagraphs, 200]
         ].forEach(function(shape){
@@ -309,7 +309,7 @@ describe('Review fixes, Phase 9C: matching', function(){
         });
     });
 
-    describe('9C.2 past the budget, Myers\' difference algorithm (K3-3)', function(){
+    describe('9C.2 past the budget, Myers\' difference algorithm (B3-3)', function(){
         [[30, 15], [100, 10], [1000, 20]].forEach(function(row){
             it('should mark exactly the ' + row[1] + ' changed cells of a ' + row[0] +
                     '-row opening-hours table', function(){

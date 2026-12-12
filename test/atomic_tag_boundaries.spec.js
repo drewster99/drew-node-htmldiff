@@ -103,7 +103,7 @@ describe('Atomic tag boundaries', function(){
 
     describe('links that are not atomic', function(){
         it('should still compare a link start tag by its address', function(){
-            var key = diff.findMatchingBlocks.getKeyForToken;
+            var key = diff._internal.findMatchingBlocks.getKeyForToken;
 
             expect(key('<a href="x" class="one">')).to.equal('<a href="x"></a>');
             expect(key('<a href="x" class="one">')).to.not.equal(key('<a href="y">'));

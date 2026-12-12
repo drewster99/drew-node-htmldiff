@@ -14,7 +14,18 @@ those defects; see *Changes from node-htmldiff 0.9.4*.
 npm i drew-node-htmldiff
 ```
 
-Requires Node.js 10 or later (the tokenizer uses Unicode property escapes, `\p{…}`). The one
+or, from GitHub, at a commit or tag:
+
+```bash
+npm install github:drewster99/drew-node-htmldiff#<commit-or-tag>
+```
+
+A git install builds the command line interface (`htmldiff`) during installation: npm runs the
+package's `prepare` script, which compiles `htmldiff-cli.ts` with the development dependencies.
+
+Requires Node.js 10.5 or later (the tokenizer uses Unicode property escapes, `\p{…}`, from
+Node.js 10.0; the command line interface compares files by exact device and inode numbers with
+`fstat`'s `bigint` option, from Node.js 10.5). The one
 runtime dependency is [`entities`](https://github.com/fb55/entities) 7.x, which decodes HTML
 character references as browsers do; npm installs it. (`entities` 8 and later are ES modules only
 and need Node.js 20.19 or later, so this package stays on 7, the last major version with a
@@ -115,7 +126,9 @@ version because some outputs differ and invalid options now throw.
   `plaintext`, an unclosed bogus comment or CDATA section) run to the end of the input, as in
   HTML, and are one token marked `unterminated`. Such a token is never wrapped and is emitted
   last: anything written after it would be read as part of it (a quote in a later marker would
-  close its open value and turn the text after it into live markup).
+  close its open value and turn the text after it into live markup). A change inside such a
+  token is not marked; the browser shows none of it (except `plaintext`, below), and the output
+  holds the new document's token, or the old one when the new document has none.
 - **A raw text element the input ends inside** (`<textarea>old` at the end) is closed by the end
   of the input and shown by the browser, so it is a whole element like a closed one (token
   `closedByEndOfInput`): compared with the closed element of the same content, diffed, wrapped,
@@ -363,15 +376,14 @@ version because some outputs differ and invalid options now throw.
   subclasses, are exported and declared in the typings.
 - The UMD wrapper checks `define.amd`, so a page with an unrelated global `define` still gets
   `module.exports` or the global.
-- Command line: an empty input file is an empty document; the diff is written to stdout exactly
-  (0.9.4 added a newline with `console.log`); every write is checked (a closed pipe or an
-  unwritable descriptor exits with code 1); an invalid option, a reserved attribute in an
-  input, an unreadable input or a failed write prints a message to stderr (no stack trace) and
-  exits with code 1, as does
-  an invalid command line (with the usage); an output that is one of the inputs (by any
-  spelling, symbolic link or hard link) is refused, checked on the opened file itself, so a link
-  made while the diff runs cannot redirect the write onto an input; `--help` prints the usage to
-  stdout and exits with code 0; `--version` prints the package version.
+- Command line (see *Command line interface*): the program calls itself `htmldiff`, its
+  installed name; an empty input file is an empty document; an input that is not valid UTF-8 is
+  refused (0.9.4 replaced invalid bytes silently); the diff is written to stdout exactly (0.9.4
+  added a newline with `console.log`); every write is checked; an output file is replaced by
+  renaming a complete temporary file over it, so a failed write leaves the previous output
+  intact; an output that is one of the inputs is refused; errors print a message to stderr (no
+  stack trace) and exit with code 1; `--help` prints the usage to stdout and exits with code 0;
+  `--version` prints the package version.
 
 ## Known behaviour
 
@@ -429,7 +441,7 @@ tags or tag hierarchies.
 
 The module can be used as module in Node.js, with RequireJS, or even just as a script tag. It
 depends on the [`entities`](https://github.com/fb55/entities) package, version 7, to decode
-character references: Node.js (CommonJS, Node.js 10 or later) and bundlers install and load it
+character references: Node.js (CommonJS, Node.js 10.5 or later) and bundlers install and load it
 as a dependency, and RequireJS (AMD, detected by `define.amd`) loads it by the module name
 `entities`. As a plain script tag, load `entities` first as the global `entities` (an object
 with `decodeHTML` and `decodeHTMLAttribute`); without it, loading htmldiff throws an `Error`
@@ -437,7 +449,11 @@ naming the package.
 
 ## API
 
-The module exports a single default function:
+The module exports a single default function, with `diff.htmlToTokens`,
+`diff.InvalidOptionError` and `diff.ReservedAttributeError` as its properties (declared in the
+typings). `diff._internal` is not part of the supported API: it holds the stages of `diff`
+(`findMatchingBlocks`, `calculateOperations`, `renderOperations`) for the tests, is not declared
+in the typings, and may change in any release.
 
 JavaScript:
 
@@ -460,13 +476,13 @@ The return value is a string with the diff result, marked by `<ins>` and `<del>`
 function has three optional parameters. `null` and `undefined` mean the parameter is not used,
 and so does an empty string for `className` and `dataPrefix`:
 
-- `className` (string) className will be added as a class attribute on every inserted 
-  `<ins>` and `<del>` tag. It is HTML-escaped.
+- `className` (string) is added as a class attribute to the `<ins>` and `<del>` elements the
+  diff inserts, and to no other marker (see *Markers*). It is HTML-escaped.
 - `dataPrefix` (string) The data prefix to use for data attributes: letters, digits and
   hyphens. The so called *operation index data attribute* will be named
-  `data-${dataPrefix-}operation-index`, with the prefix in ASCII lower case. If not used, the default attribute name
-  `data-operation-index` will be added on every inserted `<ins>` and `<del>` tag. The value of
-  this attribute is an auto incremented counter.
+  `data-${dataPrefix-}operation-index`, with the prefix in ASCII lower case; if not used,
+  `data-operation-index`. Every marker carries it (see *Markers*). Its value numbers the
+  change: the deleted and the inserted parts of one change have the same value.
 - `atomicTags` (string) Comma separated list of tag names. The list has to be in the form 
   `tag1,tag2,...` e. g. `head,script,style`. An atomic tag is one whose child nodes should 
   not be compared - the entire tag should be treated as one token. This is useful for tags 
@@ -482,8 +498,8 @@ and so does an empty string for `className` and `dataPrefix`:
   Options are checked first, before the inputs.
 - `TypeError`: `before` or `after` is not a string.
 - `diff.ReservedAttributeError` (a `TypeError`): a start tag in either input carries
-  `data-diff-node`, `data-diff-deleted-id` or the call's operation index attribute (see
-  *Reserved attributes* above).
+  `data-diff-node`, `data-diff-doctype`, an attribute beginning with `data-diff-deleted-`, or the
+  call's operation index attribute (see *Reserved attributes* above).
 
 Any other exception is a defect; please report it.
 
@@ -497,6 +513,42 @@ try {
         throw error;
     }
 }
+```
+
+### Markers
+
+The output is the new document with the old document's deleted content added, and each change
+marked in one of these forms (details and examples under *Rendering* above):
+
+- `<del>` and `<ins>` around deleted and inserted text and whole elements (they carry the
+  `className` and the operation index).
+- `data-diff-node="del"` or `"ins"` on the start tag of a deleted or inserted element whose
+  text is wrapped in `<del>` or `<ins>` (a renamed or removed wrapper, a structural change); of
+  a whole (atomic) `tr`, `td`, `th`, `tbody`, `thead`, `tfoot`, `caption`, `colgroup`, `li`, `dt`,
+  `dd`, `option` or `optgroup`; of `col`, `source`, `track`, `param`, `area`; of inserted head
+  content; and of an old or new option, when a change inside a `select` shows whole options.
+- `data-diff-node="changed"` on the one head emitted when the head changed.
+- `<html data-diff-doctype="ins|del|changed">` right after the new doctype (emitted first) when
+  the doctype was added, removed or changed.
+- `<template data-diff-node="del">` around deleted content that would act: style, script, link,
+  meta, base, iframe, embed, object, frame, a deleted head. In svg it is inside
+  `<foreignObject data-diff-node="del">`, in MathML inside `<mtext data-diff-node="del">`.
+  Inside a deleted whole element only those parts are inert; the rest still shows.
+- `data-diff-deleted-id`, `data-diff-deleted-on…`, `data-diff-deleted-autoplay` and
+  `data-diff-deleted-autofocus`: `id`, event handler, `autoplay` and `autofocus` attributes
+  renamed in every deleted start tag.
+
+```html
+<!-- <p>a</p><p id="x" onclick="f()">b</p> → <p>a</p> -->
+<p>a</p><p data-diff-deleted-id="x" data-diff-deleted-onclick="f()" data-diff-node="del" data-operation-index="1"><del data-operation-index="1">b</del></p>
+<!-- <table><tr><td>a</td></tr></table> → <table><tr><td>a</td></tr><tr><td>b</td></tr></table> -->
+<table><tr><td>a</td></tr><tr data-diff-node="ins" data-operation-index="1"><td data-diff-node="ins" data-operation-index="1"><ins data-operation-index="1">b</ins></td></tr></table>
+<!-- <p>a</p><plaintext>old → <p>a</p><plaintext>new -->
+<p>a</p><del data-operation-index="1">old</del><ins data-operation-index="1"><plaintext>new
+<!-- <p>Kids Category</p> → <p>Kids&nbsp;Category</p> -->
+<p>Kids&nbsp;Category</p>
+<!-- <p class="a">x</p> → <p class="b">x</p> -->
+<p class="b">x</p>
 ```
 
 ### Tokens
@@ -572,30 +624,51 @@ htmldiff --version
 htmldiff --help
 ```
 
-Parameters: 
+Parameters:
 
-- `beforeFile` An HTML input file in its original form. An empty file is an empty document.
+- `beforeFile` An HTML input file in its original form, in UTF-8. An empty file is an empty
+  document.
 
-- `afterFile` An HTML input file, based on `beforeFile` but with changes.
+- `afterFile` An HTML input file, based on `beforeFile` but with changes, in UTF-8.
 
-- `diffedFile` Name of the diffed HTML output file. All differences between
-  `beforeFile` and `afterFile` will be surrounded with `<ins>` and `<del>`
-  tags. If diffedFile is `-` (minus) the result is written to stdout exactly as `diff` returns
-  it (no newline is added). It must not be one of the input files: the output file is opened
-  without truncating it and compared, by device and inode, with the inputs that were read;
-  only then is it truncated and written, through the same descriptor.
+- `diffedFile` Name of the diffed HTML output file: the after document with the changes marked
+  (see *Markers*). If diffedFile is `-` (minus) the result is written to stdout exactly as
+  `diff` returns it (no newline is added). It must not be one of the input files, by any
+  spelling, symbolic link or hard link.
 
 Options:
 
 `-c className`, `-p dataPrefix` and `-t atomicTags` are all optional. For a
 description please see API documentation above.
 
-On an invalid command line (missing file names, an unknown or repeated option, an option without
-its value), the command prints a message and the usage to stderr and exits with code 1. On an
-invalid option value, an input with a reserved attribute, an unreadable input, an output that is
-an input, or a failed write (to a file or to stdout, such as a closed pipe), it prints a message
-to stderr and exits with code 1. `--help` prints the usage to stdout and exits with code 0. Any
-other error is a defect and is reported with its stack trace.
+Input files are read as UTF-8; a file that is not valid UTF-8 (including a sequence cut off at
+the end) is refused, rather than having its invalid bytes replaced. A byte order mark is kept.
+
+Writing the output file:
+
+- An existing regular file, or a missing one, is never written in place. The diff is written to
+  a temporary file in the same directory (`.<name>.<pid>.<random>.tmp`), flushed to disk, and
+  renamed over `diffedFile`. If anything fails, the previous file is left exactly as it was and
+  the temporary file is removed. The directory must be writable.
+- An existing file is first opened for writing (a read-only file is refused) and that opened
+  file's device and inode are compared with the inputs, so another spelling, a symbolic link or
+  a hard link to an input, made before the run or while it runs, is refused. A rename replaces
+  the name and never writes into the file the name named, so nothing that happens between the
+  check and the rename can make the diff overwrite an input.
+- The replaced file's permissions are kept; its owner becomes the user running `htmldiff`, and
+  other hard links to it keep the old content (they name the old file).
+- If `diffedFile` is a symbolic link, the link stays and the file it points to is replaced (or
+  created, for a dangling link).
+- A file that is not a regular file (a device such as `/dev/null`, a named pipe) is opened and
+  written directly; a directory is an error.
+
+Messages begin with `htmldiff:`. On an invalid command line (missing file names, an unknown or
+repeated option, an option without its value), the command prints a message and the usage to
+stderr and exits with code 1. On an invalid option value, an input with a reserved attribute,
+an unreadable input or one that is not valid UTF-8, an output that is an input, or a failed write
+(to a file or to stdout, such as a closed pipe), it prints a message to stderr and exits with
+code 1. `--help` prints the usage, which also lists the markers, to stdout and exits with code
+0. Any other error is a defect and is reported with its stack trace.
 
 
 ## Development
@@ -605,7 +678,8 @@ dependencies. `npm run build` compiles the command line interface, `htmldiff-cli
 `htmldiff-cli.js`; `npm run make` lints with ESLint, then builds. `npm test` builds, type-checks
 the typings (`npm run typingstest`) and runs all the tests from the `test` directory.
 `npm run testsample` diffs the HTML sample files from the directory `sample` and logs the result
-to the console. `npm pack` and `npm publish` run `npm run make` first.
+to the console. `npm pack` and `npm publish` run `npm run make` first; `npm install` in a clone
+and a git install run `npm run build` (the `prepare` script).
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the release history.
 

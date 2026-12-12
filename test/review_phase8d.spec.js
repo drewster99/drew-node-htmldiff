@@ -39,7 +39,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
         return null;
     }
 
-    describe('8D.1 before and after must be strings (K2-8)', function(){
+    describe('8D.1 before and after must be strings (B2-8)', function(){
         var nonStrings = [123, null, undefined, {}, ['a'], true, new String('a')];
 
         it('should throw a TypeError naming the argument for a non-string before', function(){
@@ -87,7 +87,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
         });
     });
 
-    describe('8D.2 atomicTags accepts HTML custom element names (K2-11)', function(){
+    describe('8D.2 atomicTags accepts HTML custom element names (B2-11)', function(){
         it('should accept underscores, dots and digits after the first letter', function(){
             expect(strings('<my_widget>one two</my_widget>', 'my_widget'))
                 .to.eql(['<my_widget>one two</my_widget>']);
@@ -134,7 +134,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
         });
     });
 
-    describe('8D.4 error classes (K2-9)', function(){
+    describe('8D.4 error classes (B2-9)', function(){
         it('should export InvalidOptionError, a TypeError subclass with its own name', function(){
             var error = new diff.InvalidOptionError('m');
 
@@ -158,16 +158,16 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
         it('should throw InvalidOptionError for every invalid option of every entry point',
             function(){
                 var tokens = diff.htmlToTokens('a');
-                var ops = diff.calculateOperations(tokens, tokens);
+                var ops = diff._internal.calculateOperations(tokens, tokens);
                 [
                     function(){ diff('a', 'b', 42); },
                     function(){ diff('a', 'b', null, 'x y'); },
                     function(){ diff('a', 'b', null, null, 'a('); },
                     function(){ diff('a', 'b', null, null, 42); },
                     function(){ diff.htmlToTokens('a', 'a('); },
-                    function(){ diff.renderOperations(tokens, tokens, ops, 'x y'); },
-                    function(){ diff.renderOperations(tokens, tokens, ops, null, 42); },
-                    function(){ diff.renderOperations(tokens, tokens, ops, null, null, '.'); }
+                    function(){ diff._internal.renderOperations(tokens, tokens, ops, 'x y'); },
+                    function(){ diff._internal.renderOperations(tokens, tokens, ops, null, 42); },
+                    function(){ diff._internal.renderOperations(tokens, tokens, ops, null, null, '.'); }
                 ].forEach(function(fn, index){
                     expect(thrownBy(fn), String(index)).to.be.an.instanceof(diff.InvalidOptionError);
                 });
@@ -177,7 +177,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
             var error = thrownBy(function(){ diff('<p data-diff-node=x>a</p>', 'b'); });
             var tokens = diff.htmlToTokens('<p data-operation-index=1>a</p>');
             var renderError = thrownBy(function(){
-                diff.renderOperations(tokens, tokens, diff.calculateOperations(tokens, tokens));
+                diff._internal.renderOperations(tokens, tokens, diff._internal.calculateOperations(tokens, tokens));
             });
 
             expect(error).to.be.an.instanceof(diff.ReservedAttributeError);
@@ -187,7 +187,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
         });
     });
 
-    describe('8D.4 command line interface (C2-13, C2-14, K2-9, K2-14)', function(){
+    describe('8D.4 command line interface (A2-13, A2-14, B2-9, B2-14)', function(){
         var dir;
 
         function file(name){
@@ -284,7 +284,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
                 }
 
                 expect(result.status).to.equal(1);
-                expect(result.stderr).to.match(/^htmldiff-cli: Couldn't write to stdout: /);
+                expect(result.stderr).to.match(/^htmldiff: Couldn't write to stdout: /);
                 expect(result.stderr).to.not.match(STACK_LINE);
             });
 
@@ -302,7 +302,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
 
                 expect(fs.readFileSync(file('status.txt'), 'utf-8')).to.equal('1\n');
                 var stderr = fs.readFileSync(file('err.txt'), 'utf-8');
-                expect(stderr).to.match(/^htmldiff-cli: Couldn't write to stdout: .*EPIPE/);
+                expect(stderr).to.match(/^htmldiff: Couldn't write to stdout: .*EPIPE/);
                 expect(stderr).to.not.match(STACK_LINE);
             });
         });
@@ -313,7 +313,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
 
                 expect(result.status).to.equal(1);
                 expect(result.stdout).to.equal('');
-                expect(result.stderr).to.contain('Usage: htmldiff-cli beforeFile afterFile');
+                expect(result.stderr).to.contain('Usage: htmldiff beforeFile afterFile');
             });
 
             it('should print usage to stdout and exit 0 for --help and -h', function(){
@@ -322,7 +322,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
 
                     expect(result.status, flag).to.equal(0);
                     expect(result.stderr, flag).to.equal('');
-                    expect(result.stdout, flag).to.contain('Usage: htmldiff-cli beforeFile afterFile');
+                    expect(result.stdout, flag).to.contain('Usage: htmldiff beforeFile afterFile');
                     expect(result.stdout, flag).to.contain('--help');
                 });
             });
@@ -332,7 +332,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
 
                 expect(result.status).to.equal(1);
                 expect(result.stdout).to.equal('');
-                expect(result.stderr).to.match(/^htmldiff-cli: Option -t needs a value/);
+                expect(result.stderr).to.match(/^htmldiff: Option -t needs a value/);
             });
 
             it('should name an unknown option on stderr', function(){
@@ -340,7 +340,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
 
                 expect(result.status).to.equal(1);
                 expect(result.stdout).to.equal('');
-                expect(result.stderr).to.match(/^htmldiff-cli: Unknown option -x/);
+                expect(result.stderr).to.match(/^htmldiff: Unknown option -x/);
             });
 
             it('should report missing file arguments on stderr', function(){
@@ -348,7 +348,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
 
                 expect(result.status).to.equal(1);
                 expect(result.stdout).to.equal('');
-                expect(result.stderr).to.match(/^htmldiff-cli: Expected beforeFile, afterFile and diffedFile/);
+                expect(result.stderr).to.match(/^htmldiff: Expected beforeFile, afterFile and diffedFile/);
             });
 
             it('should report a reserved attribute in an input as an input error', function(){
@@ -357,7 +357,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
                 var result = runCLI(['before.html', 'after.html', 'out.html']);
 
                 expect(result.status).to.equal(1);
-                expect(result.stderr).to.match(/^htmldiff-cli: .*data-diff-node/);
+                expect(result.stderr).to.match(/^htmldiff: .*data-diff-node/);
                 expect(result.stderr).to.not.match(STACK_LINE);
                 expect(fs.existsSync(file('out.html'))).to.equal(false);
             });
@@ -396,6 +396,10 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
                 // Between whatever the CLI checks and the moment it opens the output, the output
                 // path is replaced by a hard link to the before file. Only a check of the opened
                 // descriptor can notice; the before file must be left intact.
+                // Phase 9D.1: only an existing output is opened (a missing one is created by
+                // renaming a temporary file, which cannot write onto an input; the swap at the
+                // rename is tested in review_phase9d.spec.js).
+                fs.writeFileSync(file('out.html'), 'previous output');
                 fs.writeFileSync(file('swap.js'),
                     'var fs = require("fs"); var path = require("path");\n' +
                     'var out = path.resolve("out.html"); var original = fs.openSync;\n' +
@@ -423,7 +427,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
                 var result = runCLI(['before.html', 'after.html', 'outdir']);
 
                 expect(result.status).to.equal(1);
-                expect(result.stderr).to.match(/^htmldiff-cli: Couldn't write file "outdir": /);
+                expect(result.stderr).to.match(/^htmldiff: Couldn't write file "outdir": /);
                 expect(result.stderr).to.not.match(STACK_LINE);
             });
 
@@ -437,7 +441,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
                 var result = runCLI(['before.html', 'after.html', 'out.html']);
 
                 expect(result.status).to.equal(1);
-                expect(result.stderr).to.match(/^htmldiff-cli: Couldn't write file "out.html": /);
+                expect(result.stderr).to.match(/^htmldiff: Couldn't write file "out.html": /);
                 expect(result.stderr).to.not.match(STACK_LINE);
                 expect(fs.readFileSync(file('out.html'), 'utf-8')).to.equal('keep');
             });
@@ -458,7 +462,7 @@ describe('Review fixes, Phase 8D: API, command line interface, packaging, docs',
                 var result = runCLI(['indir', 'after.html', '-']);
 
                 expect(result.status).to.equal(1);
-                expect(result.stderr).to.match(/^htmldiff-cli: Couldn't read file "indir": /);
+                expect(result.stderr).to.match(/^htmldiff: Couldn't read file "indir": /);
                 expect(result.stderr).to.not.match(STACK_LINE);
                 expect(result.stdout).to.equal('');
             });

@@ -1,8 +1,8 @@
 # Review fixes (2026-12-11)
 
-Two independent reviews of commit `41ca241` (Codex; a fresh Claude Code session) found the
-issues below; each was reproduced with Node against `js/htmldiff.js`. Sources: C = Codex,
-K = Claude. Every fix gets a regression test written first and shown failing.
+Two independent reviews of commit `41ca241` found the issues below; each was reproduced with
+Node against `js/htmldiff.js`. Sources: A = first reviewer, B = second reviewer (Review 1).
+Every fix gets a regression test written first and shown failing.
 
 Rules for every phase: existing tests are not modified or deleted (if a fix conflicts with an
 existing test, stop and report the conflict); `npm test` and `npm run make` (lint + build) pass;
@@ -12,23 +12,23 @@ commit at the end of the phase.
 
 | # | Finding | Fix |
 |---|---|---|
-| 1.1 | `className` is inserted into `class="…"` unescaped: `"><script>…` injects markup (C1, K4) | Escape `&`, `"`, `<`, `>` in the value |
-| 1.2 | `dataPrefix` is inserted into an attribute name unescaped, and `$&`/`$'` act as `String.replace` patterns (C1, K4) | Validate `^[A-Za-z0-9-]*$`, throw `TypeError` otherwise; replace with a function |
-| 1.3 | `atomicTags` is regex source: `a(` throws, `.` makes every one-letter tag atomic, `(a\|aa)+` backtracks exponentially, `x.note` matches `x-note` (C7, K5) | Split on commas, trim, require `^[A-Za-z][A-Za-z0-9-]*$` (throw `TypeError` otherwise), compare the parsed lowercase tag name against a `Set` — no caller text reaches `RegExp` |
-| 1.4 | The atomic-tag setting is module-global: a `diff` call with `atomicTags` changes later `htmlToTokens` calls (C18, K16) | Pass the configuration per call; `htmlToTokens(html, atomicTags?)` defaults to the default list |
+| 1.1 | `className` is inserted into `class="…"` unescaped: `"><script>…` injects markup (A1, B4) | Escape `&`, `"`, `<`, `>` in the value |
+| 1.2 | `dataPrefix` is inserted into an attribute name unescaped, and `$&`/`$'` act as `String.replace` patterns (A1, B4) | Validate `^[A-Za-z0-9-]*$`, throw `TypeError` otherwise; replace with a function |
+| 1.3 | `atomicTags` is regex source: `a(` throws, `.` makes every one-letter tag atomic, `(a\|aa)+` backtracks exponentially, `x.note` matches `x-note` (A7, B5) | Split on commas, trim, require `^[A-Za-z][A-Za-z0-9-]*$` (throw `TypeError` otherwise), compare the parsed lowercase tag name against a `Set` — no caller text reaches `RegExp` |
+| 1.4 | The atomic-tag setting is module-global: a `diff` call with `atomicTags` changes later `htmlToTokens` calls (A18, B16) | Pass the configuration per call; `htmlToTokens(html, atomicTags?)` defaults to the default list |
 
 ## Phase 2 — Tokenizer
 
 | # | Finding | Fix |
 |---|---|---|
-| 2.1 | A `>` inside a quoted attribute ends the tag; diff markup then lands inside the attribute and can turn inert attribute text into live markup (`<img onerror>`) (C4, K3) | Track `"…"` and `'…'` in tag mode; a tag ends only at an unquoted `>` |
-| 2.2 | A literal `<` in text starts a tag; changes after it are dropped or text from both sides is emitted (C9, K10) | Enter tag mode only when `<` is followed by `[A-Za-z/!?]` |
-| 2.3 | Atomic end detection: `</a >` and `</script >` not recognized; nested same-name elements (`svg` in `svg`) end at the inner close; `<!-- </a> -->` inside a link ends it; `<svg />` swallows the rest; an unclosed atomic tag swallows to the end of input (C8, K8) | Close on `</name\s*>`; count same-name nesting depth; skip comments while in an atomic element; a start tag ending in `/>` is complete; at end of input with no close, re-tokenize from after the start tag as ordinary markup |
-| 2.4 | Comments: `<!-->`/`<!--->` and an unterminated `<!--` swallow the rest; removing a comment leaves a token boundary on one side only, so `a<!-- -->b` → `ab` shows a change (C19, K9) | Follow the HTML comment-end rules; an unterminated comment is kept as text; text tokens on both sides of a removed comment are joined. Comments remain removed from the output (documented, tested behavior) |
-| 2.5 | `<![CDATA[ a > b ]]>` split at the first `>`; diff markup inserted inside CDATA (C10, K9) | A CDATA section is one token |
-| 2.6 | `<textarea>` content gets `<ins>`/`<del>` that the control shows as literal text (C10) | `textarea` joins the default atomic tags (whole-element key, see 3.2) |
-| 2.7 | Code points: emoji split into invalid UTF-16 halves; accented letters each become a token because the word class is `[\w\d#@]` (K14) | Iterate by code point; word characters are `[\p{L}\p{N}\p{M}_#@]` |
-| 2.8 | Quadratic tokenizer time: the atomic check runs on the growing tag for every character; `/--\>$/` on a growing comment; string concatenation (K2: 400 K-char `data:` image 13 s, 400 K-char comment 14 s, 80 K `<` 4.6 s) | Decide atomic/comment status once when the tag name ends; `endsWith`; build tokens from start index + `slice` |
+| 2.1 | A `>` inside a quoted attribute ends the tag; diff markup then lands inside the attribute and can turn inert attribute text into live markup (`<img onerror>`) (A4, B3) | Track `"…"` and `'…'` in tag mode; a tag ends only at an unquoted `>` |
+| 2.2 | A literal `<` in text starts a tag; changes after it are dropped or text from both sides is emitted (A9, B10) | Enter tag mode only when `<` is followed by `[A-Za-z/!?]` |
+| 2.3 | Atomic end detection: `</a >` and `</script >` not recognized; nested same-name elements (`svg` in `svg`) end at the inner close; `<!-- </a> -->` inside a link ends it; `<svg />` swallows the rest; an unclosed atomic tag swallows to the end of input (A8, B8) | Close on `</name\s*>`; count same-name nesting depth; skip comments while in an atomic element; a start tag ending in `/>` is complete; at end of input with no close, re-tokenize from after the start tag as ordinary markup |
+| 2.4 | Comments: `<!-->`/`<!--->` and an unterminated `<!--` swallow the rest; removing a comment leaves a token boundary on one side only, so `a<!-- -->b` → `ab` shows a change (A19, B9) | Follow the HTML comment-end rules; an unterminated comment is kept as text; text tokens on both sides of a removed comment are joined. Comments remain removed from the output (documented, tested behavior) |
+| 2.5 | `<![CDATA[ a > b ]]>` split at the first `>`; diff markup inserted inside CDATA (A10, B9) | A CDATA section is one token |
+| 2.6 | `<textarea>` content gets `<ins>`/`<del>` that the control shows as literal text (A10) | `textarea` joins the default atomic tags (whole-element key, see 3.2) |
+| 2.7 | Code points: emoji split into invalid UTF-16 halves; accented letters each become a token because the word class is `[\w\d#@]` (B14) | Iterate by code point; word characters are `[\p{L}\p{N}\p{M}_#@]` |
+| 2.8 | Quadratic tokenizer time: the atomic check runs on the growing tag for every character; `/--\>$/` on a growing comment; string concatenation (B2: 400 K-char `data:` image 13 s, 400 K-char comment 14 s, 80 K `<` 4.6 s) | Decide atomic/comment status once when the tag name ends; `endsWith`; build tokens from start index + `slice` |
 
 Measured (`htmlToTokens`, Node 22, before → after Phase 2): 400,000-char `data:` image
 8,754 ms → 1 ms; 400,000-char comment 8,067 ms → 0 ms; 80,000 `<` 4,665 ms → 20 ms.
@@ -38,19 +38,19 @@ DPLA v1 → v2: `del 22 wifi dels 11`, output byte-identical to before Phase 2, 
 
 | # | Finding | Fix |
 |---|---|---|
-| 3.1 | Attribute lookups are unanchored and case-sensitive: `data-src` read as `src`, `href=` found inside another attribute's value, unquoted values ignored, `<IMG SRC>`/`<IFRAME SRC>`/`<SVG>` fall back to the tag-name key (C6, C11, K6, K11, K13) | One attribute parser (quoted, unquoted, empty, valueless; case-insensitive names; values taken from the parsed attribute, never from inside another value) used by every key |
-| 3.2 | Atomic `script`, `style`, `head` and custom atomic tags compare by tag name only: content changes dropped (C5, K7) | Any atomic token without a specific rule is keyed by its whole text with whitespace collapsed |
-| 3.3 | Link key: `<a>x</a>` vs `<a href="">x</a>` equal; entity spellings (`&amp;` vs `&#38;`, `&nbsp;`) differ; `<a title="İ">` breaks the inner-text slice because the offset comes from the lowercased string (C6, C17, K13) | Key records `href` presence and value from the parser; inner text with character references decoded and whitespace collapsed; offsets from the original string. Decision (Andrew, 2026-12-11): inner markup (tags inside the link, e.g. an `<img>` or `<b>`) stays in the key verbatim, so a change to it is a link change |
-| 3.4 | `data-uuid` removal assumes a fixed 44-character span; real content leaks out of or into the SVG/math/video key (C11, K15) | Remove exactly the parsed `data-uuid` attribute |
-| 3.5 | A non-atomic `<a href>` start tag key accepts `data-href` and requires quotes (K13) | Same parser |
+| 3.1 | Attribute lookups are unanchored and case-sensitive: `data-src` read as `src`, `href=` found inside another attribute's value, unquoted values ignored, `<IMG SRC>`/`<IFRAME SRC>`/`<SVG>` fall back to the tag-name key (A6, A11, B6, B11, B13) | One attribute parser (quoted, unquoted, empty, valueless; case-insensitive names; values taken from the parsed attribute, never from inside another value) used by every key |
+| 3.2 | Atomic `script`, `style`, `head` and custom atomic tags compare by tag name only: content changes dropped (A5, B7) | Any atomic token without a specific rule is keyed by its whole text with whitespace collapsed |
+| 3.3 | Link key: `<a>x</a>` vs `<a href="">x</a>` equal; entity spellings (`&amp;` vs `&#38;`, `&nbsp;`) differ; `<a title="İ">` breaks the inner-text slice because the offset comes from the lowercased string (A6, A17, B13) | Key records `href` presence and value from the parser; inner text with character references decoded and whitespace collapsed; offsets from the original string. Decision (Andrew, 2026-12-11): inner markup (tags inside the link, e.g. an `<img>` or `<b>`) stays in the key verbatim, so a change to it is a link change |
+| 3.4 | `data-uuid` removal assumes a fixed 44-character span; real content leaks out of or into the SVG/math/video key (A11, B15) | Remove exactly the parsed `data-uuid` attribute |
+| 3.5 | A non-atomic `<a href>` start tag key accepts `data-href` and requires quotes (B13) | Same parser |
 
 ## Phase 4 — Matching (memory and time)
 
 | # | Finding | Fix |
 |---|---|---|
-| 4.1 | Every `Match` keeps its segment (copied token slices + two maps): a 62 KB input exhausts the heap (K1, C2) | Segments are index ranges over the original arrays; `Match` keeps no segment; maps are built per range without copying arrays |
-| 4.2 | `toArray` recursion depth equals the number of matches (K1, C2) | Iterative in-order traversal |
-| 4.3 | Matching time is superlinear on many small changes (C2) | Measure after 4.1/4.2 with the reviewers' inputs; record numbers in this plan. A work bound with a whole-region replacement fallback is a design change: propose separately if still needed |
+| 4.1 | Every `Match` keeps its segment (copied token slices + two maps): a 62 KB input exhausts the heap (B1, A2) | Segments are index ranges over the original arrays; `Match` keeps no segment; maps are built per range without copying arrays |
+| 4.2 | `toArray` recursion depth equals the number of matches (B1, A2) | Iterative in-order traversal |
+| 4.3 | Matching time is superlinear on many small changes (A2) | Measure after 4.1/4.2 with the reviewers' inputs; record numbers in this plan. A work bound with a whole-region replacement fallback is a design change: propose separately if still needed |
 
 Measured (`diff`, Node 22, one child process per input, `--max-old-space-size=4096`, peak RSS from
 `/usr/bin/time -l`; before → after Phase 4):
@@ -134,10 +134,10 @@ Popular keys there: whitespace, `You`, `to`, `the`, `or`, `and`, `of`.
 
 | # | Finding | Fix |
 |---|---|---|
-| 5.1 | A whitespace-only change is dropped from the output, losing the new text (`<pre>x</pre>` → `<pre>x </pre>` outputs `<pre>x</pre>`) (C12) | Emit the after side's whitespace even when no marker is drawn |
-| 5.2 | Void elements (`<br>`, `<img>` without `/`) wait for a closing tag in the pairing stack, so inserted `<br>` and its parent go unmarked (C13) | Recognize HTML void elements by lowercase name; keep them off the stack |
-| 5.3 | Tag pairing is case-sensitive and splits on spaces only (`<P>…</p>`, `<p\nclass=x>`) (K18) | Parse the tag name once (case-insensitive, any whitespace) |
-| 5.4 | `isSingleWhitespace` tests an array of objects, so the whitespace merge in `calculateOperations` never runs (K17) | Test the token string. If this changes the output of an existing test, stop and report |
+| 5.1 | A whitespace-only change is dropped from the output, losing the new text (`<pre>x</pre>` → `<pre>x </pre>` outputs `<pre>x</pre>`) (A12) | Emit the after side's whitespace even when no marker is drawn |
+| 5.2 | Void elements (`<br>`, `<img>` without `/`) wait for a closing tag in the pairing stack, so inserted `<br>` and its parent go unmarked (A13) | Recognize HTML void elements by lowercase name; keep them off the stack |
+| 5.3 | Tag pairing is case-sensitive and splits on spaces only (`<P>…</p>`, `<p\nclass=x>`) (B18) | Parse the tag name once (case-insensitive, any whitespace) |
+| 5.4 | `isSingleWhitespace` tests an array of objects, so the whitespace merge in `calculateOperations` never runs (B17) | Test the token string. If this changes the output of an existing test, stop and report |
 
 Result: 5.1–5.4 are fixed. 5.1 changed one existing test, with Andrew's permission (decision
 below): `renderOperations empty tokens should not be wrapped` now expects `text` → `text ` to
@@ -164,8 +164,8 @@ not documented as limitations.
 
 | # | Finding | Fix |
 |---|---|---|
-| 7.1 | A tag replaced around unchanged text (`<p>x</p>` → `<div>x</div>`) gives invalid HTML, `<p><div>x</p></div>`: old and new tags are emitted interleaved (C3, K12) | After operations are computed, widen every non-equal operation whose old or new tokens are not a balanced fragment (an end tag without its start, or a start without its end, within the operation) outward through neighbouring operations until both sides are balanced; render it as `<del>`(old fragment)`<ins>`(new fragment). Old tags are emitted only inside `<del>`, as whole elements |
-| 7.2 | A formatting-only change (removing `<b>` around unchanged text) shows no marker (C3) | Same widening: `<p><b>x</b></p>` → `<p>x</p>` renders `<p><del><b>x</b></del><ins>x</ins></p>` |
+| 7.1 | A tag replaced around unchanged text (`<p>x</p>` → `<div>x</div>`) gives invalid HTML, `<p><div>x</p></div>`: old and new tags are emitted interleaved (A3, B12) | After operations are computed, widen every non-equal operation whose old or new tokens are not a balanced fragment (an end tag without its start, or a start without its end, within the operation) outward through neighbouring operations until both sides are balanced; render it as `<del>`(old fragment)`<ins>`(new fragment). Old tags are emitted only inside `<del>`, as whole elements |
+| 7.2 | A formatting-only change (removing `<b>` around unchanged text) shows no marker (A3) | Same widening: `<p><b>x</b></p>` → `<p>x</p>` renders `<p><del><b>x</b></del><ins>x</ins></p>` |
 
 Edge cases to test: nested changes; a widened region that meets another change (merge them);
 void elements and atomic tokens inside a region (already balanced); whitespace at region edges;
@@ -247,12 +247,12 @@ Six changes differ, every other operation is identical:
 
 | # | Finding | Fix |
 |---|---|---|
-| 6.1 | Empty input files rejected (C16, K) | A zero-byte read is a valid empty document |
-| 6.2 | Invalid `-t` and write failures crash with a stack trace (K) | Clear message, exit code 1 |
-| 6.3 | Output path can be one of the inputs (C14) | Reject when the output resolves to an input (`realpath`, and same device + inode when it exists) |
-| 6.4 | `htmldiff-cli.js` is git-ignored and never built on publish (C15, K) | `prepack` builds it; verify with `npm pack --dry-run` |
-| 6.5 | `files` ships `test/*` and `sample/*` (K) | Ship only `js/htmldiff.js`, `js/htmldiff.d.ts`, `htmldiff-cli.js`, `README.md`, `LICENSE` |
-| 6.6 | Typings omit exported helpers; typings, doc comment and CLI help list the default atomic tags without `a` (C20, K) | Declare `htmlToTokens` and token type; correct the lists; CLI version read from `package.json` |
+| 6.1 | Empty input files rejected (A16, B) | A zero-byte read is a valid empty document |
+| 6.2 | Invalid `-t` and write failures crash with a stack trace (B) | Clear message, exit code 1 |
+| 6.3 | Output path can be one of the inputs (A14) | Reject when the output resolves to an input (`realpath`, and same device + inode when it exists) |
+| 6.4 | `htmldiff-cli.js` is git-ignored and never built on publish (A15, B) | `prepack` builds it; verify with `npm pack --dry-run` |
+| 6.5 | `files` ships `test/*` and `sample/*` (B) | Ship only `js/htmldiff.js`, `js/htmldiff.d.ts`, `htmldiff-cli.js`, `README.md`, `LICENSE` |
+| 6.6 | Typings omit exported helpers; typings, doc comment and CLI help list the default atomic tags without `a` (A20, B) | Declare `htmlToTokens` and token type; correct the lists; CLI version read from `package.json` |
 | 6.7 | Package identity | Name `drew-node-htmldiff`, version `1.0.0` (breaking: link keys, word tokens, option validation), repository/homepage/bugs → `github.com/drewster99/drew-node-htmldiff`, maintainer Andrew Benson; original author and contributors kept; `LICENSE` keeps idesis's notice and adds a line for the fork's changes |
 
 Result: 6.1–6.7 are done.
@@ -299,9 +299,9 @@ Result: 6.1–6.7 are done.
 - Performance: the reviewers' inputs (62 KB repeated-word change; 400 K-char `data:` image and
   comment; 80 K `<`) finish, with times recorded here.
 - Real data: DPLA v1 → v2 still marks all 10 "Wi-Fi" removals; time recorded.
-- A second independent review (Codex + fresh Claude) of the finished fork finds no new High.
+- A second independent review (two reviewers) of the finished fork finds no new High.
 
-## Phase 8 — Second review (Codex = C2, Claude = K2), 2026-12-11
+## Phase 8 — Second review (Review 2: A2 = first reviewer, B2 = second reviewer), 2026-12-11
 
 Both reviews of `3ce6b89` found no improper nesting from properly nested inputs over ~19,600
 randomized diffs; the findings below come from targeted inputs. All are fixed here (the fork is
@@ -310,13 +310,13 @@ ours; no limitation is left documented-but-unfixed unless stated as a decision).
 ### 8A — Tokenizer
 | # | Finding | Fix |
 |---|---|---|
-| 8A.1 | Unclosed attribute quote: markers land inside the attribute; inert input becomes live script (K2-1, High) | As in the HTML tokenizer: an unclosed quoted value runs to the end of input; the whole rest is one tag token, never split or wrapped |
-| 8A.2 | `=` at the start of an attribute name (`<p ="x>…`) read as a value: text changes hidden (K2-2); `<div data-url=/a/>` treated as self-closing, crossing tags (C2-1) | One attribute state machine (HTML tokenizer states: before name, name, after name, before value, quoted/unquoted value, self-closing start tag) shared by `endOfTag`, `parseStartTag`, void/self-closing detection and atomic scanning |
-| 8A.3 | Comment removal concatenates text: `&<!--x-->copy;` becomes `&copy;` (renders ©) (C2-2) | Text joined across a removed comment keeps the comment in its token `string` (output reproduces the input bytes); only the `key` is joined |
-| 8A.4 | Raw-text elements outside the atomic list (`title`, `xmp`, `noscript`, `noembed`, `noframes`, `plaintext`, and `script`/`style` when a caller list omits them) get markers inside; an atomic scan does not skip raw-text children (`<a><script>"</a>"</script></a>`) (C2-3, K2-6) | Raw-text and escapable-raw-text elements are always single tokens regardless of the atomic list; atomic end scanning jumps over raw-text children; `plaintext` runs to end of input |
-| 8A.5 | Unterminated `<!--` / `<![CDATA[` emitted raw: the browser comments out the rest, hiding later changes (K2-5) | Follow HTML: an unterminated comment runs to end of input (and is removed like any comment); `<![CDATA[` outside foreign content is a bogus comment ending at the first `>`; inside svg/math CDATA follows its own rule |
-| 8A.6 | Tag-name case folding uses Unicode lowercasing (`<x-Å>` = `<x-å>`) (C2-10) | ASCII-only case folding everywhere (names, keys, pairing) |
-| 8A.7 | Character references: only a few named references decoded; `&copy;` ≠ `©`; numeric 0x80–0x9F not remapped (C2-11) | Use the `entities` package (`decodeHTML`, `decodeHTMLAttribute`) — the library's first runtime dependency, chosen over embedding the 2,231-entry table |
+| 8A.1 | Unclosed attribute quote: markers land inside the attribute; inert input becomes live script (B2-1, High) | As in the HTML tokenizer: an unclosed quoted value runs to the end of input; the whole rest is one tag token, never split or wrapped |
+| 8A.2 | `=` at the start of an attribute name (`<p ="x>…`) read as a value: text changes hidden (B2-2); `<div data-url=/a/>` treated as self-closing, crossing tags (A2-1) | One attribute state machine (HTML tokenizer states: before name, name, after name, before value, quoted/unquoted value, self-closing start tag) shared by `endOfTag`, `parseStartTag`, void/self-closing detection and atomic scanning |
+| 8A.3 | Comment removal concatenates text: `&<!--x-->copy;` becomes `&copy;` (renders ©) (A2-2) | Text joined across a removed comment keeps the comment in its token `string` (output reproduces the input bytes); only the `key` is joined |
+| 8A.4 | Raw-text elements outside the atomic list (`title`, `xmp`, `noscript`, `noembed`, `noframes`, `plaintext`, and `script`/`style` when a caller list omits them) get markers inside; an atomic scan does not skip raw-text children (`<a><script>"</a>"</script></a>`) (A2-3, B2-6) | Raw-text and escapable-raw-text elements are always single tokens regardless of the atomic list; atomic end scanning jumps over raw-text children; `plaintext` runs to end of input |
+| 8A.5 | Unterminated `<!--` / `<![CDATA[` emitted raw: the browser comments out the rest, hiding later changes (B2-5) | Follow HTML: an unterminated comment runs to end of input (and is removed like any comment); `<![CDATA[` outside foreign content is a bogus comment ending at the first `>`; inside svg/math CDATA follows its own rule |
+| 8A.6 | Tag-name case folding uses Unicode lowercasing (`<x-Å>` = `<x-å>`) (A2-10) | ASCII-only case folding everywhere (names, keys, pairing) |
+| 8A.7 | Character references: only a few named references decoded; `&copy;` ≠ `©`; numeric 0x80–0x9F not remapped (A2-11) | Use the `entities` package (`decodeHTML`, `decodeHTMLAttribute`) — the library's first runtime dependency, chosen over embedding the 2,231-entry table |
 
 Result: 8A.1–8A.7 are fixed. Tests: `test/review_phase8a.spec.js` (63 cases). Before the fix 46 of
 the first 62 failed; the other 16 pin behaviour that already held and must keep holding. The 63rd
@@ -382,14 +382,14 @@ during this phase.
 ### 8B — Keys and rendering structure
 | # | Finding | Fix |
 |---|---|---|
-| 8B.1 | `<head>` change renders two heads; browser moves them into body; deleted `<style>`/`<link>`/`<script>` in a `<del>` still act on the page (C2-4, K2-7) | A changed `head` emits only the after head with `data-diff-node="changed"` on its start tag. Deleted active elements (`style`, `link`, `script`, `meta`, `base`) are emitted inside `<template data-diff-node="del">` (inert, not rendered) |
-| 8B.2 | `<colgroup><ins><col></ins>` is reparsed into two colgroups (C2-4) | Void elements whose parents restrict content (`col`, `source`, `track`, `param`, `area`, `base`, `link`, `meta`) are marked by a `data-diff-node` attribute, never wrapped |
-| 8B.3 | Link key trims and collapses inside inner tags: `pre<a> fix</a>` → `pre<a>fix</a>` unmarked; inner `alt="one  two"` changes hidden (C2-5) | Collapse whitespace runs in text to one space without trimming; inner tags are kept verbatim |
-| 8B.4 | `iframe srcdoc` and `object` fallback content not in keys (C2-6) | Include `srcdoc` (presence + value) and the element's content |
-| 8B.5 | Optional end tags (`<ul><li>A</ul>`) not paired: deletion leaves an empty `li` (C2-7) | Tag pairing applies HTML's implied end tags (li, dt, dd, p, option, optgroup, tr, td, th, thead, tbody, tfoot, colgroup, rt, rp): implicit closes are zero-width partners |
-| 8B.6 | Input already carrying `data-diff-node` / the operation-index attribute: ambiguous output (C2-8) | These attribute names are reserved: an input start tag carrying one throws `TypeError` (documented) |
-| 8B.7 | Whitespace-sensitive atomic content (`textarea`, `script`, `style`, `pre` inside atomic) compared with whitespace collapsed (C2-9, K2-10) | Whitespace-sensitive elements compare their raw content |
-| 8B.8 | Deleted elements keep their `id`: duplicate ids (K2-13) | In elements emitted as deleted (`data-diff-node="del"`), `id` becomes `data-diff-deleted-id` |
+| 8B.1 | `<head>` change renders two heads; browser moves them into body; deleted `<style>`/`<link>`/`<script>` in a `<del>` still act on the page (A2-4, B2-7) | A changed `head` emits only the after head with `data-diff-node="changed"` on its start tag. Deleted active elements (`style`, `link`, `script`, `meta`, `base`) are emitted inside `<template data-diff-node="del">` (inert, not rendered) |
+| 8B.2 | `<colgroup><ins><col></ins>` is reparsed into two colgroups (A2-4) | Void elements whose parents restrict content (`col`, `source`, `track`, `param`, `area`, `base`, `link`, `meta`) are marked by a `data-diff-node` attribute, never wrapped |
+| 8B.3 | Link key trims and collapses inside inner tags: `pre<a> fix</a>` → `pre<a>fix</a>` unmarked; inner `alt="one  two"` changes hidden (A2-5) | Collapse whitespace runs in text to one space without trimming; inner tags are kept verbatim |
+| 8B.4 | `iframe srcdoc` and `object` fallback content not in keys (A2-6) | Include `srcdoc` (presence + value) and the element's content |
+| 8B.5 | Optional end tags (`<ul><li>A</ul>`) not paired: deletion leaves an empty `li` (A2-7) | Tag pairing applies HTML's implied end tags (li, dt, dd, p, option, optgroup, tr, td, th, thead, tbody, tfoot, colgroup, rt, rp): implicit closes are zero-width partners |
+| 8B.6 | Input already carrying `data-diff-node` / the operation-index attribute: ambiguous output (A2-8) | These attribute names are reserved: an input start tag carrying one throws `TypeError` (documented) |
+| 8B.7 | Whitespace-sensitive atomic content (`textarea`, `script`, `style`, `pre` inside atomic) compared with whitespace collapsed (A2-9, B2-10) | Whitespace-sensitive elements compare their raw content |
+| 8B.8 | Deleted elements keep their `id`: duplicate ids (B2-13) | In elements emitted as deleted (`data-diff-node="del"`), `id` becomes `data-diff-deleted-id` |
 
 Result: 8B.1–8B.8 are fixed, with the 8A notes (deleted unterminated script, whitespace-sensitive
 raw text outside the atomic list, `/` on HTML elements). Tests: `test/review_phase8b.spec.js` (72
@@ -465,8 +465,8 @@ Phase 7's structural property gained 9 pairs (all 9 failed before).
 ### 8C — Matching
 | # | Finding | Fix |
 |---|---|---|
-| 8C.1 | Autojunk regression: ranges made only of popular tokens shown wholly replaced (a Yes/No table: 16 → 1,455 cells marked; 120 repeated words) (C2-12, K2-3) | Peel equal prefix/suffix of every range before matching; a range of 200+ tokens with no match under the popular rule is retried with popular tokens allowed to start |
-| 8C.2 | Matching time grows 4–8× per doubling (138 KB: 10.7 s; 275 KB: 43 s with every 10th paragraph replaced) (K2-4, C2) | Anchor large ranges first with tokens unique in both sides (patience-diff anchors, longest increasing subsequence), then run the existing matcher between anchors. Measure the growth; target near-linear on typical documents |
+| 8C.1 | Autojunk regression: ranges made only of popular tokens shown wholly replaced (a Yes/No table: 16 → 1,455 cells marked; 120 repeated words) (A2-12, B2-3) | Peel equal prefix/suffix of every range before matching; a range of 200+ tokens with no match under the popular rule is retried with popular tokens allowed to start |
+| 8C.2 | Matching time grows 4–8× per doubling (138 KB: 10.7 s; 275 KB: 43 s with every 10th paragraph replaced) (B2-4, A2) | Anchor large ranges first with tokens unique in both sides (patience-diff anchors, longest increasing subsequence), then run the existing matcher between anchors. Measure the growth; target near-linear on typical documents |
 
 Result: 8C.1 and 8C.2 are fixed in `findMatchingBlocks`; `findBestMatch`, the popular-token rule
 and rendering are unchanged. Each range is handled in three steps:
@@ -581,11 +581,11 @@ unchanged; `<ins>` 170 → 182, `<del>` 206 → 218 as large replacements split)
 ### 8D — API, CLI, packaging, docs
 | # | Finding | Fix |
 |---|---|---|
-| 8D.1 | Non-string `before`/`after` accepted or crash internally (K2-8) | `TypeError` unless both are strings |
-| 8D.2 | `atomicTags`: valid custom element names (`my_widget`, `x.y`) rejected; `''` throws although 0.9.4 treated it as the default (K2-11) | Accept HTML custom-element name characters; `''` means the default list (as 0.9.4) |
-| 8D.3 | UMD wrapper ignores `define.amd` (K2-12) | Check `define.amd` |
-| 8D.4 | CLI: stdout write failure exits 0 (C2-13); check-then-write race (C2-14); argument errors on stdout; `--help` exits 1; extra trailing newline; any `TypeError` from `diff` shown as an option error (K2-9, K2-14) | Checked writes for stdout; open the output without truncation, compare identity of the opened file with the opened inputs, then truncate and write through the descriptor; diagnostics on stderr; `--help` exit 0; exact output bytes; options validated by an exported `InvalidOptionError` (a `TypeError` subclass) |
-| 8D.5 | README performance claim understated; README links a changelog not shipped; token `string` documentation (C2, K2) | Correct the claims with the 8C measurements; ship `CHANGELOG.md`; document token `string`/`key` precisely |
+| 8D.1 | Non-string `before`/`after` accepted or crash internally (B2-8) | `TypeError` unless both are strings |
+| 8D.2 | `atomicTags`: valid custom element names (`my_widget`, `x.y`) rejected; `''` throws although 0.9.4 treated it as the default (B2-11) | Accept HTML custom-element name characters; `''` means the default list (as 0.9.4) |
+| 8D.3 | UMD wrapper ignores `define.amd` (B2-12) | Check `define.amd` |
+| 8D.4 | CLI: stdout write failure exits 0 (A2-13); check-then-write race (A2-14); argument errors on stdout; `--help` exits 1; extra trailing newline; any `TypeError` from `diff` shown as an option error (B2-9, B2-14) | Checked writes for stdout; open the output without truncation, compare identity of the opened file with the opened inputs, then truncate and write through the descriptor; diagnostics on stderr; `--help` exit 0; exact output bytes; options validated by an exported `InvalidOptionError` (a `TypeError` subclass) |
+| 8D.5 | README performance claim understated; README links a changelog not shipped; token `string` documentation (A2, B2) | Correct the claims with the 8C measurements; ship `CHANGELOG.md`; document token `string`/`key` precisely |
 
 Result: 8D.1, 8D.2, 8D.4 and 8D.5 are done (8D.3 was done in 8A). Tests:
 `test/review_phase8d.spec.js` (37 cases); against `8301eb5` 28 failed, the 9 that passed pin
@@ -643,23 +643,23 @@ unreadable input, the two README example checks). The typings test gained the er
 - Not done (decision): no way to turn atomic tags off (no row asked for it; `''` keeps 0.9.4's
   meaning).
 
-## Phase 9 — Third review (Codex = C3, Claude = K3), 2026-12-11
+## Phase 9 — Third review (Review 3: A3 = first reviewer, B3 = second reviewer), 2026-12-11
 
-Reports: C3 and K3 (scratchpad `fork-review3-codex.md`, `fork-review3-claude.md`). Both found no
+Reports: A3 and B3 (kept outside the repository). Both found no
 failure in ~40,000 randomized nested diffs with default options and no crash in 200,000 fragment
 diffs; the findings come from targeted inputs. All are fixed.
 
 ### 9A — Tokenizer and comparison
 | # | Finding | Fix |
 |---|---|---|
-| 9A.1 | Unclosed `textarea`/`xmp`/`title`/`plaintext` at end of input: changes unmarked, deleted text shown as current or twice (C3-3, K3-1) | An unclosed raw-text element (not `plaintext`) is a whole element whose end tag the end of input implies; it is diffed and rendered like a closed one (`</name>` written out). Unclosed `plaintext`: old content rendered as escaped text in `<del>`, new in an `<ins>` that the end of input closes |
-| 9A.2 | Removing a comment between tokens turns text into markup (`<<!-- -->b>old`) (C3-1) | A literal `<` in text is always serialized so that it cannot start markup in the output (emit `&lt;` for text `<` adjacent to a removed comment), or the comment is kept; choose and test with a parse of the output |
-| 9A.3 | Script end detection ignores the script-data escaped/double-escaped states (C3-2) | `script` content scanned with the HTML script-data states; shared by atomic scanning, keys and the reserved-attribute scan |
-| 9A.4 | SVG/MathML namespace and HTML integration points (`foreignObject`, `annotation-xml`, `desc`, `title` in svg) not tracked: raw text, nesting and reserved-attribute checks break (C3-5) | Track the namespace stack and integration points in every scan |
-| 9A.5 | Whitespace: `<pre>`/`<listing>` whitespace changes unmarked; nbsp ≡ space; `<pre>` leading newline inserted visibly (C3-8, K3-4) | Inside `pre`/`listing`, whitespace tokens compare exactly and whitespace-only changes are marked; nbsp and space are different keys; a wrapper never makes the newline HTML drops after `<pre>` significant |
-| 9A.6 | Entity spellings split words differently (`abc&#65;d` vs `abcAd`; `AT&T` vs `AT&amp;T`) (C3, K3-11) | Word boundaries from decoded text; source spans kept for output |
-| 9A.7 | Fallback tag-name key regex disagrees with the state machine (U+1680 names; `<div/>`) (C3) | All tag keys from the state machine's parsed name |
-| 9A.8 | Uppercase `dataPrefix` bypasses the reserved-attribute check (C3-7, K3-7) | ASCII-lowercase the generated attribute name for comparison and output |
+| 9A.1 | Unclosed `textarea`/`xmp`/`title`/`plaintext` at end of input: changes unmarked, deleted text shown as current or twice (A3-3, B3-1) | An unclosed raw-text element (not `plaintext`) is a whole element whose end tag the end of input implies; it is diffed and rendered like a closed one (`</name>` written out). Unclosed `plaintext`: old content rendered as escaped text in `<del>`, new in an `<ins>` that the end of input closes |
+| 9A.2 | Removing a comment between tokens turns text into markup (`<<!-- -->b>old`) (A3-1) | A literal `<` in text is always serialized so that it cannot start markup in the output (emit `&lt;` for text `<` adjacent to a removed comment), or the comment is kept; choose and test with a parse of the output |
+| 9A.3 | Script end detection ignores the script-data escaped/double-escaped states (A3-2) | `script` content scanned with the HTML script-data states; shared by atomic scanning, keys and the reserved-attribute scan |
+| 9A.4 | SVG/MathML namespace and HTML integration points (`foreignObject`, `annotation-xml`, `desc`, `title` in svg) not tracked: raw text, nesting and reserved-attribute checks break (A3-5) | Track the namespace stack and integration points in every scan |
+| 9A.5 | Whitespace: `<pre>`/`<listing>` whitespace changes unmarked; nbsp ≡ space; `<pre>` leading newline inserted visibly (A3-8, B3-4) | Inside `pre`/`listing`, whitespace tokens compare exactly and whitespace-only changes are marked; nbsp and space are different keys; a wrapper never makes the newline HTML drops after `<pre>` significant |
+| 9A.6 | Entity spellings split words differently (`abc&#65;d` vs `abcAd`; `AT&T` vs `AT&amp;T`) (A3, B3-11) | Word boundaries from decoded text; source spans kept for output |
+| 9A.7 | Fallback tag-name key regex disagrees with the state machine (U+1680 names; `<div/>`) (A3) | All tag keys from the state machine's parsed name |
+| 9A.8 | Uppercase `dataPrefix` bypasses the reserved-attribute check (A3-7, B3-7) | ASCII-lowercase the generated attribute name for comparison and output |
 
 Result: 9A.1–9A.8 are fixed. Tests: `test/review_phase9a.spec.js` (64 cases); against `334ba49`
 48 failed, the other 16 pin behaviour that held (unchanged plaintext, CRLF in pre, `&nbsp;` equal
@@ -748,13 +748,13 @@ kept comments, foreignObject, script escapes) found no failure; the old library 
 ### 9B — Rendering and keys
 | # | Finding | Fix |
 |---|---|---|
-| 9B.1 | Atomic or wrapped elements that only fit a specific parent (`tr`, `td`, `th`, `tbody`, `li`, `dt`, `dd`, `option`, `caption`, …) wrapped in `<ins>`/`<del>`: parser moves markers out (C3-6, K3-5); `<ins>`/`<del>` inside `<option>`/`<select>` ignored by the parser (K3-6) | Mark such elements with `data-diff-node` on their own start tag; a changed option is shown as old and new options, each marked |
-| 9B.2 | Unpaired deleted start/end tags written out live, unmarked (K3-2) | Implied end tokens for every element left open when an enclosing element closes or input ends (as the HTML parser does); never emit a deleted unpaired tag live |
-| 9B.3 | Implied end rendered as nothing before a change: deleted content moves into the previous element (K3-8) | Write the implied end tag out when a change follows it |
-| 9B.4 | Omitted `<head>` (implied by `<title>` etc.) not handled by the single-head rule (C3-10); inserted/changed doctype emitted inside `<ins>`, changing document mode (C3-11) | Recognize the implied head; the after document's doctype is emitted first, unwrapped, and its change recorded on a legal element |
-| 9B.5 | Deleted atomic descendants keep live duplicate ids (C3-12) | Rename ids on every start tag in a deleted subtree (not in attribute values or raw text) |
-| 9B.6 | Deleted content still acts (iframes load, autoplay media play, `on*` handlers run); the inert template hides all text of a deleted element that contains a style/script (C3-13, K3-10) | In deleted content: iframe/embed/object/frame elements go into inert templates; `on*` attributes and `autoplay` are renamed `data-diff-deleted-…`; a deleted element containing an active descendant keeps its visible text — only the active descendants are made inert |
-| 9B.7 | Keys: `object` `data` key collides with markup (C3-9); attribute-only changes to embedded/visible content (`img srcset`, `embed src`, `audio`/`video`/`source src`/`srcset`, `input value`) unmarked (K3-9) | Structured keys for object (data presence/value/content) and for these resource/value attributes |
+| 9B.1 | Atomic or wrapped elements that only fit a specific parent (`tr`, `td`, `th`, `tbody`, `li`, `dt`, `dd`, `option`, `caption`, …) wrapped in `<ins>`/`<del>`: parser moves markers out (A3-6, B3-5); `<ins>`/`<del>` inside `<option>`/`<select>` ignored by the parser (B3-6) | Mark such elements with `data-diff-node` on their own start tag; a changed option is shown as old and new options, each marked |
+| 9B.2 | Unpaired deleted start/end tags written out live, unmarked (B3-2) | Implied end tokens for every element left open when an enclosing element closes or input ends (as the HTML parser does); never emit a deleted unpaired tag live |
+| 9B.3 | Implied end rendered as nothing before a change: deleted content moves into the previous element (B3-8) | Write the implied end tag out when a change follows it |
+| 9B.4 | Omitted `<head>` (implied by `<title>` etc.) not handled by the single-head rule (A3-10); inserted/changed doctype emitted inside `<ins>`, changing document mode (A3-11) | Recognize the implied head; the after document's doctype is emitted first, unwrapped, and its change recorded on a legal element |
+| 9B.5 | Deleted atomic descendants keep live duplicate ids (A3-12) | Rename ids on every start tag in a deleted subtree (not in attribute values or raw text) |
+| 9B.6 | Deleted content still acts (iframes load, autoplay media play, `on*` handlers run); the inert template hides all text of a deleted element that contains a style/script (A3-13, B3-10) | In deleted content: iframe/embed/object/frame elements go into inert templates; `on*` attributes and `autoplay` are renamed `data-diff-deleted-…`; a deleted element containing an active descendant keeps its visible text — only the active descendants are made inert |
+| 9B.7 | Keys: `object` `data` key collides with markup (A3-9); attribute-only changes to embedded/visible content (`img srcset`, `embed src`, `audio`/`video`/`source src`/`srcset`, `input value`) unmarked (B3-9) | Structured keys for object (data presence/value/content) and for these resource/value attributes |
 | 9B.8 | (added) Misnested formatting elements (`<b>a<p>b</b>c</p>`): HTML's adoption agency algorithm and reopening of formatting elements; `dom.modeledAsHtml` filtered such inputs out of the parse5 checks | Model the parser's structure in the pairing so outputs project correctly; remove the filter or narrow it to a documented, tested remainder, so the projection runs on all baseline pairs |
 | 9B.9 | (added, decision Andrew 2026-12-11) A space ↔ non-breaking space swap is marked (9A.5); the site must not record a version or highlight a change for that alone | A non-breaking space and a space compare equal everywhere: text, pre/listing, link and atomic content keys; output keeps the after spelling |
 
@@ -886,8 +886,8 @@ also passes the parse5 checks.
 ### 9C — Matching
 | # | Finding | Fix |
 |---|---|---|
-| 9C.1 | Budget charges one unit per candidate although extension loops compare long runs: quadratic (C3-4) | Charge every token comparison in both extension loops; assert counted work in tests (not wall time) |
-| 9C.2 | Budget exhausted on small repetitive tables/lists: whole table shown replaced (100 rows: 163 cells instead of 10) (K3-3) | Replace the whole-range-replacement fallback with Myers' O(ND) diff (linear-space, D capped); only when D exceeds its cap is the range one balanced replacement |
+| 9C.1 | Budget charges one unit per candidate although extension loops compare long runs: quadratic (A3-4) | Charge every token comparison in both extension loops; assert counted work in tests (not wall time) |
+| 9C.2 | Budget exhausted on small repetitive tables/lists: whole table shown replaced (100 rows: 163 cells instead of 10) (B3-3) | Replace the whole-range-replacement fallback with Myers' O(ND) diff (linear-space, D capped); only when D exceeds its cap is the range one balanced replacement |
 
 Result: 9C.1 and 9C.2 are done. Tests: `test/review_phase9c.spec.js` (27 cases). Against `24aaba5`
 (instrumented in scratch so that `work.used` counted every unit 9C charges while the old charge
@@ -937,7 +937,7 @@ ranges go to Myers).
 
   | Input | n | 2n | 4n | `<ins>` before → after |
   |---|---|---|---|---|
-  | Two passages of one repeated word, edits at start/middle/end (C3-4), 1,250 / 2,500 / 5,000 words each | 8.8 M → 0.67 M | 33.3 M → 1.34 M | 129.3 M → 2.67 M | 2 → 6 (whole paragraphs → the 6 words) |
+  | Two passages of one repeated word, edits at start/middle/end (A3-4), 1,250 / 2,500 / 5,000 words each | 8.8 M → 0.67 M | 33.3 M → 1.34 M | 129.3 M → 2.67 M | 2 → 6 (whole paragraphs → the 6 words) |
   | One word, 3 edits, 2,500 / 5,000 / 10,000 words | 144.8 M → 0.67 M | 577.2 M → 1.34 M | 2,304 M → 2.67 M | 1 → 3 |
   | Opening-hours table, rows/50 cells changed, 250 / 500 / 1,000 rows | 3.0 M → 0.30 M | 6.1 M → 0.60 M | 12.1 M → 1.20 M | 402/902/1,902 → 5/10/20 |
   | List, every second item changed, 100 / 200 / 400 items | 0.53 M → 0.09 M | 0.49 M → 0.19 M | 0.98 M → 0.33 M | 97/199/399 → 50/100/399 |
@@ -959,8 +959,70 @@ ranges go to Myers).
 ### 9D — CLI, API, docs
 | # | Finding | Fix |
 |---|---|---|
-| 9D.1 | A failed write destroys the previous output file (C3-14) | Regular files: write a temporary file in the destination directory, then rename over the destination on success; the input-alias refusal stays (checked on the destination's identity before rename); document behaviour for symlinked destinations |
-| 9D.2 | Program named `htmldiff-cli` in messages, installed as `htmldiff`; invalid UTF-8 silently replaced (K3-12) | Name `htmldiff`; invalid UTF-8 input is an error (exit 1) |
-| 9D.3 | `engines >=10` but `fstat` bigint needs 10.5 (C3) | `engines >=10.5.0` (state the reason) |
-| 9D.4 | Exported helpers not in typings (C3) | Decide public surface: declare supported helpers; mark test-only exports internal (`_internal` namespace) |
-| 9D.5 | README/`--help` overpromise wrappers; README calls unclosed-construct changes invisible (C3, K3-1) | Describe wrapper and attribute forms and every rule changed in Phase 9 |
+| 9D.1 | A failed write destroys the previous output file (A3-14) | Regular files: write a temporary file in the destination directory, then rename over the destination on success; the input-alias refusal stays (checked on the destination's identity before rename); document behaviour for symlinked destinations |
+| 9D.2 | Program named `htmldiff-cli` in messages, installed as `htmldiff`; invalid UTF-8 silently replaced (B3-12) | Name `htmldiff`; invalid UTF-8 input is an error (exit 1) |
+| 9D.3 | `engines >=10` but `fstat` bigint needs 10.5 (A3) | `engines >=10.5.0` (state the reason) |
+| 9D.4 | Exported helpers not in typings (A3) | Decide public surface: declare supported helpers; mark test-only exports internal (`_internal` namespace) |
+| 9D.5 | README/`--help` overpromise wrappers; README calls unclosed-construct changes invisible (A3, B3-1) | Describe wrapper and attribute forms and every rule changed in Phase 9 |
+| 9D.6 | (added, Andrew 2026-12-11) A git install (`npm install github:drewster99/drew-node-htmldiff#<sha>`) has no `htmldiff` bin: `htmldiff-cli.js` is git-ignored and only `prepack` builds it | A `prepare` script that builds the CLI (npm runs `prepare` for git dependencies, with devDependencies installed); `prepack` unchanged for publish |
+| 9D.7 | (added, Andrew 2026-12-11) The plan and test comments name the tools that wrote the reviews; the owner's rules forbid crediting such tools anywhere | Neutral labels: Review 1 (A, B), Review 2 (A2, B2), Review 3 (A3, B3); finding references renamed to match (C→A, K→B) in the plan and the tests; scratch file names removed. History not rewritten |
+
+Result: 9D.1–9D.7 are done. Tests: `test/review_phase9d.spec.js` (28 cases); against `f3942ad`
+(CLI rebuilt from it) 20 failed; the 8 that passed pin behaviour the new writing must keep: no
+temporary file left after success, permissions of a replaced file, a symbolic link kept with its
+target replaced (also a dangling one), the input intact when the output name becomes a hard link
+to it right before the rename, a valid UTF-8 input with a byte order mark, the internals absent
+from the typings, the Known behaviour list. The typings test gained three `@ts-expect-error`
+lines (internals not declared).
+- 9D.1 (`writeOutputFile`): the output name is resolved through symbolic links (at most 40;
+  decision: the link stays and its target is replaced, a dangling link creates its target). An
+  existing regular file is opened `O_WRONLY` without truncation, `fstat`ed and compared with the
+  inputs (so a read-only output is still refused and the 8D race check still runs on an opened
+  descriptor), then closed; the diff goes to `.<name>.<pid>.<12 hex>.tmp` in the same directory
+  (`O_CREAT|O_EXCL`), which gets the old file's permission bits (decision: `0o777` bits only, no
+  setuid/setgid), is written, `fsync`ed, closed and renamed over the resolved path. Any failure
+  unlinks the temporary file (a failed unlink is reported with its path) and leaves the previous
+  output. A rename never writes into the file the name named, so a hard link made between the
+  check and the rename cannot redirect the diff onto an input. A file that is not regular
+  (`/dev/null`, a pipe) is written through its descriptor as before; a directory is an error.
+  Decisions: the directory must be writable (no in-place fallback); other hard links to a
+  replaced file keep the old content; owner and group become the running user's. No directory
+  `fsync` (not portable).
+- 9D.2: the program name is the constant `htmldiff` (was the script's file name). Inputs are
+  read as bytes and decoded with `TextDecoder("utf-8", {fatal: true, ignoreBOM: true})`
+  (`util`, Node ≥ 8.3): invalid or truncated UTF-8 → `htmldiff: Couldn't read file "x": not valid
+  UTF-8`, exit 1, nothing written; a byte order mark is kept, as `readFileSync(…, "utf-8")` kept it.
+- 9D.3: `engines.node` `>=10.5.0` (bigint `fstat`, Node 10.5; `BigInt` itself 10.4);
+  `package-lock.json` regenerated with `--package-lock-only`. README states both reasons.
+- 9D.4 (decision): the public surface is `diff`, `diff.htmlToTokens`, `diff.Token` and the two
+  error classes, as declared. `findMatchingBlocks` (with its helper properties),
+  `calculateOperations` (and its third argument) and `renderOperations` moved to
+  `diff._internal`, not declared in the typings, documented in the README as unsupported. No
+  aliases at the old names (1.0.0 is unpublished and already breaking).
+- 9D.5: `--help` rewritten: inputs in UTF-8, how the output file is written, `-c` on `<ins>`/`<del>`
+  only, the operation index on every marker, and an *Output* section listing every marker form
+  (`<ins>`/`<del>`, `data-diff-node` del/ins/changed and where it is used, `data-diff-doctype`,
+  the inert template and its foreignObject/mtext holders, `data-diff-deleted-*`), the reserved
+  attributes, and that the output is not sanitized. README: install from git, Node 10.5, a
+  *Markers* section under API with five more byte-checked examples (deleted id and handler
+  renamed, inserted table row, unclosed plaintext, nbsp swap, attribute-only change), the
+  `_internal` note, `className`/`dataPrefix` corrected, the reserved list in *Errors* completed,
+  a change inside an unterminated token stated as unmarked (none of it shows), the command line
+  section rewritten for the new writing, name and UTF-8. The *Known behaviour* list already
+  matched the 9B remainder; a test now pins its items. Doc comments of `diff` (source and
+  typings) no longer say every difference is wrapped. `CHANGELOG.md` 1.0.0 entry completed
+  through Phase 9.
+- 9D.6: `"prepare": "npm run build"`. Verified: a scratch clone with this phase's changes
+  committed, installed into a scratch project with `npm install git+file://…/clone#<sha>`,
+  gives `node_modules/.bin/htmldiff` (`htmldiff --version` → `1.0.0`, a diff written to
+  stdout); the same install of `f3942ad` has no `.bin` directory. `npm pack --dry-run` still
+  lists exactly the 7 shipped files.
+- 9D.7: `git grep -i` for the tool and vendor names returns nothing outside `node_modules`;
+  a test runs that grep (pattern built from pieces, skipped outside a git work tree).
+- Existing tests changed (standing permission): every use of `diff.findMatchingBlocks`,
+  `diff.calculateOperations`, `diff.renderOperations` (18 specs and
+  `test/fixtures/regenerate_matching_baseline.js`) reads them from `diff._internal`; Phase 6 and
+  8D expectations of the `htmldiff-cli:` prefix and `Usage: htmldiff-cli` now expect `htmldiff`;
+  the 8D race test creates the output first (only an existing output is opened, which is where
+  the swap is made; the swap at the rename is a new 9D test); finding labels in comments and
+  test names of Phases 8A–9C renamed (9D.7).

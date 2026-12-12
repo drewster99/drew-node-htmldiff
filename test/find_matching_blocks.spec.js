@@ -3,9 +3,9 @@ describe('findMatchingBlocks', function(){
 
     beforeEach(function(){
         diff = require('../js/htmldiff');
-        createSegment = diff.findMatchingBlocks.createSegment;
+        createSegment = diff._internal.findMatchingBlocks.createSegment;
         htmlToTokens = diff.htmlToTokens;
-        createToken = diff.findMatchingBlocks.createToken;
+        createToken = diff._internal.findMatchingBlocks.createToken;
         tokenize = function(tokens){
             return tokens.map(function(token){
                 return createToken(token);
@@ -15,7 +15,7 @@ describe('findMatchingBlocks', function(){
 
     describe('createMap', function(){
         beforeEach(function(){
-            cut = diff.findMatchingBlocks.createMap;
+            cut = diff._internal.findMatchingBlocks.createMap;
         });
 
         it('should be a function', function(){
@@ -49,7 +49,7 @@ describe('findMatchingBlocks', function(){
         var invoke;
 
         beforeEach(function(){
-            cut = diff.findMatchingBlocks.findBestMatch;
+            cut = diff._internal.findMatchingBlocks.findBestMatch;
             invoke = function(before, after){
                 var segment = createSegment(before, after, 0, 0);
 
@@ -107,7 +107,7 @@ describe('findMatchingBlocks', function(){
         var segment;
 
         beforeEach(function(){
-            cut = diff.findMatchingBlocks;
+            cut = diff._internal.findMatchingBlocks;
         });
 
         it('should be a function', function(){

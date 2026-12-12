@@ -3,7 +3,7 @@ describe('calculateOperations', function(){
     var cut, res, tokenize;
 
     beforeEach(function(){
-        cut = require('../js/htmldiff').calculateOperations;
+        cut = require('../js/htmldiff')._internal.calculateOperations;
         tokenize = require('../js/htmldiff').htmlToTokens;
     });
 

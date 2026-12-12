@@ -9,7 +9,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
     var structure = require('./helpers/structure');
     var nestingErrors = structure.nestingErrors;
     var expectBothSidesRebuilt = structure.expectBothSidesRebuilt;
-    var key = diff.findMatchingBlocks.getKeyForToken;
+    var key = diff._internal.findMatchingBlocks.getKeyForToken;
 
     function strings(html, atomicTags){
         return diff.htmlToTokens(html, atomicTags).map(function(token){
@@ -43,7 +43,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
                 '}</style></head><body><p>x</p></body></html>';
         };
 
-        it('should emit only the new head, marked changed (C2-4, K2-7)', function(){
+        it('should emit only the new head, marked changed (A2-4, B2-7)', function(){
             expect(diff(page('A', 'red'), page('B', 'blue'))).to.equal(
                 '<html><head' + marked('changed', 1) + '><title>B</title>' +
                 '<style>p{color:blue}</style></head><body><p>x</p></body></html>');
@@ -110,7 +110,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
     });
 
     describe('8B.2 void elements whose parents restrict content', function(){
-        it('should mark an inserted col by attribute, not wrap it (C2-4)', function(){
+        it('should mark an inserted col by attribute, not wrap it (A2-4)', function(){
             expect(diff('<table><colgroup></colgroup></table>',
                 '<table><colgroup><col></colgroup></table>')).to.equal(
                 '<table><colgroup><col' + marked('ins', 1) + '></colgroup></table>');
@@ -150,7 +150,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
     });
 
     describe('8B.3 link content keys', function(){
-        it('should not trim whitespace in a link (C2-5)', function(){
+        it('should not trim whitespace in a link (A2-5)', function(){
             expect(diff('<p>pre<a> fix</a></p>', '<p>pre<a>fix</a></p>')).to.equal(
                 '<p>pre' + del(1, '<a> fix</a>') + ins(1, '<a>fix</a>') + '</p>');
         });
@@ -168,7 +168,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
     });
 
     describe('8B.4 iframe srcdoc and object content', function(){
-        it('should compare an iframe\'s srcdoc (C2-6)', function(){
+        it('should compare an iframe\'s srcdoc (A2-6)', function(){
             expect(key('<iframe src=blank srcdoc=one></iframe>'))
                 .not.to.equal(key('<iframe src=blank srcdoc=two></iframe>'));
             expect(key('<iframe src=blank></iframe>'))
@@ -185,7 +185,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
             expect(diff(before, after)).to.equal(inert(0, before) + ins(0, after));
         });
 
-        it('should compare an object\'s fallback content (C2-6)', function(){
+        it('should compare an object\'s fallback content (A2-6)', function(){
             expect(key('<object data="x">A</object>')).not.to.equal(key('<object data="x">B</object>'));
             expect(key('<object data=x><param name=a value=1></object>'))
                 .not.to.equal(key('<object data=x><param name=a value=2></object>'));
@@ -204,7 +204,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
             expect(tokens[3].implied).to.equal(true);
         });
 
-        it('should mark a deleted item whose end tag is omitted as a whole (C2-7)', function(){
+        it('should mark a deleted item whose end tag is omitted as a whole (A2-7)', function(){
             expect(diff('<ul><li>A</ul>', '<ul></ul>')).to.equal(
                 '<ul><li' + marked('del', 1) + '>' + del(1, 'A') + '</li></ul>');
         });
@@ -317,7 +317,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
             };
         }
 
-        it('should reject an input start tag carrying data-diff-node (C2-8)', function(){
+        it('should reject an input start tag carrying data-diff-node (A2-8)', function(){
             expect(thrower('<p data-diff-node="ins">X</p>', '')).to.throw(TypeError,
                 /data-diff-node/);
             expect(thrower('', '<p DATA-DIFF-NODE=x>X</p>')).to.throw(TypeError, /data-diff-node/);
@@ -351,7 +351,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
     });
 
     describe('8B.7 whitespace-sensitive content compares raw', function(){
-        it('should show a whitespace change in a textarea (C2-9, K2-10)', function(){
+        it('should show a whitespace change in a textarea (A2-9, B2-10)', function(){
             expect(diff('<textarea>A B</textarea>', '<textarea>A  B</textarea>')).to.equal(
                 del(0, '<textarea>A B</textarea>') + ins(0, '<textarea>A  B</textarea>'));
             expect(key('<textarea>a\n\nb</textarea>')).not.to.equal(key('<textarea>a b</textarea>'));
@@ -396,7 +396,7 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
     });
 
     describe('8B.8 deleted elements give up their id', function(){
-        it('should rename id in an element marked deleted (K2-13)', function(){
+        it('should rename id in an element marked deleted (B2-13)', function(){
             var output = diff('<p id=intro>x</p>', '<div id=intro>x</div>');
 
             expect(output).to.equal('<p data-diff-deleted-id=intro' + marked('del', 0) + '>' +

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 
-import { closeSync, constants, fstatSync, ftruncateSync, openSync, readFileSync, writeFileSync, writeSync, BigIntStats } from "fs";
-import { join, parse } from "path";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync, writeSync, BigIntStats } from "fs";
+import { randomBytes } from "crypto";
+import { basename, dirname, join, resolve } from "path";
+import { TextDecoder } from "util";
 import diffHTML from "./js/htmldiff";
 
-// Name of the "executable", e. g. `htmldiff-cli`.
-const cli: string = parse(__filename).name;
+/** The program's name in messages and the usage: the command npm installs (`bin`). */
+const cli = "htmldiff";
 
 // Interfaces and object literals rather than classes: the CLI supports Node.js 10, and the
 // compiler (target ESNext) emits class fields, which need Node.js 12.
@@ -71,29 +73,39 @@ Usage: ${cli} beforeFile afterFile diffedFile [Options]
        ${cli} --help
 
 beforeFile:
-  An HTML input file in its original form. An empty file is an empty document.
+  An HTML input file in its original form, in UTF-8. An empty file is an
+  empty document. A file that is not valid UTF-8 is refused.
 
 afterFile:
-  An HTML input file, based on beforeFile but with changes.
+  An HTML input file, based on beforeFile but with changes, in UTF-8.
 
 diffedFile:
-  Name of the diffed HTML output file. All differences between beforeFile
-  and afterFile will be surrounded with <ins> and <del> tags. If diffedFile
-  is - (minus) the result is written to stdout, exactly as returned (no
-  newline is added). diffedFile must not be one of the input files.
+  Name of the diffed HTML output file: the after document with the
+  differences marked (see Output). If diffedFile is - (minus) the result is
+  written to stdout, exactly as returned (no newline is added). diffedFile
+  must not be one of the input files (by any spelling or link).
+  An existing regular file is replaced only when the whole diff is written:
+  the diff goes to a temporary file in the same directory, which is then
+  renamed over diffedFile, keeping its permissions; if anything fails, the
+  previous file is left as it was. The directory must be writable. If
+  diffedFile is a symbolic link, the link stays and the file it points to
+  is replaced. Other hard links to a replaced file keep the old content.
+  A device such as /dev/null is written directly.
 
 Options:
 
 -c className (optional):
-  className will be added as a class attribute on every <ins> and <del> tag.
+  className is added as a class attribute to the
+  <ins> and <del> elements only (elements marked by an attribute, see
+  Output, get no class).
 
 -p dataPrefix (optional):
   The data prefix to use for data attributes: letters, digits and hyphens.
   The operation index data attribute will be named
   "data-$\{dataPrefix-}operation-index", the prefix in lower case. If not used,
-  the default attribute name "data-operation-index" will be added on every
-  <ins> and <del> tag.
-  The value of this attribute is an auto incremented counter.
+  it is named "data-operation-index". Every marker (see Output) carries it;
+  its value numbers the change, and the deleted and inserted parts of one
+  change share it.
 
 -t atomicTags (optional):
   Comma separated list of tag names. The list has to be in the form
@@ -106,9 +118,32 @@ Options:
   If not used, or empty, this default list will be used:
   "iframe,object,math,svg,script,video,head,style,a,textarea".
 
-Errors (unreadable input, invalid option, reserved attribute in an input,
-output that is an input, failed write) are reported on stderr with exit
-code 1.
+Output:
+  Changed text and whole elements are wrapped in <ins> and <del>. Where a
+  wrapper would be invalid or moved by the HTML parser, the change is marked
+  by an attribute instead:
+  - data-diff-node="del" / data-diff-node="ins" on the start tag of a
+    deleted or inserted element (its text wrapped in <del> / <ins>), of a
+    whole table row, cell, list item or option, and of col, source, track,
+    param, area and inserted head content; a change inside a select shows
+    the old and the new option.
+  - data-diff-node="changed" on the one head emitted when the head changed.
+  - <html data-diff-doctype="ins|del|changed"> right after the doctype
+    when the doctype changed; the new doctype is emitted first.
+  - <template data-diff-node="del"> around deleted content that would act
+    (style, script, link, meta, base, iframe, embed, object, frame, a
+    deleted head); in svg inside a marked foreignObject, in MathML inside a
+    marked mtext. Inside a deleted element only such parts are inert.
+  - data-diff-deleted-id, data-diff-deleted-on..., data-diff-deleted-autoplay
+    and data-diff-deleted-autofocus: id, event handler, autoplay and
+    autofocus attributes renamed in every deleted start tag.
+  An input start tag carrying data-diff-node, data-diff-doctype, an
+  attribute beginning with data-diff-deleted- or the operation index
+  attribute is refused. The output is not sanitized.
+
+Errors (invalid command line, unreadable input, input that is not valid
+UTF-8, invalid option, reserved attribute in an input, output that is an
+input, failed write) are reported on stderr with exit code 1.
 `;
 }
 
@@ -166,8 +201,19 @@ function failStdoutWriteIfError(error: Error | null | undefined): void {
 }
 
 /**
- * Open and read an input file. The encoding of the file is considered to be UTF-8. An empty file
- * is an empty document. Exits with code 1 and a message if the file cannot be read.
+ * Decodes input files: invalid UTF-8 throws instead of becoming U+FFFD, and a byte order mark is
+ * kept, so that the document is exactly the file.
+ */
+const utf8Decoder = new TextDecoder("utf-8", {
+    /** Throw on invalid UTF-8. */
+    fatal: true,
+    /** Keep a byte order mark in the text, as the file has it. */
+    ignoreBOM: true,
+});
+
+/**
+ * Open and read an input file. The file must be valid UTF-8. An empty file is an empty
+ * document. Exits with code 1 and a message if the file cannot be read or is not valid UTF-8.
  * @param name The name of the file to be read.
  * @returns The file's name, content and identity; its descriptor stays open.
  */
@@ -179,12 +225,20 @@ function readInputFile(name: string): InputFile {
         fail(`Couldn't read file "${name}": ${messageOf(error)}`);
     }
     let stats: BigIntStats;
-    let content: string;
+    let bytes: Buffer;
     try {
         stats = fstatSync(descriptor, exactStatsOptions);
-        content = readFileSync(descriptor, "utf-8");
+        bytes = readFileSync(descriptor);
     } catch (error) {
         fail(`Couldn't read file "${name}": ${messageOf(error)}`);
+    }
+    let content: string;
+    try {
+        content = utf8Decoder.decode(bytes);
+    } catch (error) {
+        // Decoding replaced invalid bytes with U+FFFD before: the diff silently differed from
+        // the files.
+        fail(`Couldn't read file "${name}": not valid UTF-8`);
     }
     return {
         /** As given on the command line, for messages. */
@@ -196,37 +250,69 @@ function readInputFile(name: string): InputFile {
     };
 }
 
+/** Symbolic links followed at most when resolving the output path, as the kernel's limit. */
+const maximumSymbolicLinks = 40;
+
 /**
- * Write the diff to the output file, refusing an output that is one of the inputs. The file is
- * opened without truncation (created if missing), and the identity (device + inode) of the open
- * file is compared with the inputs that were read; only then is it truncated and written,
- * through the same descriptor. So whatever the path names by then - another spelling of an
- * input, a symbolic or hard link to one, made before the run or during it - the file written is
- * the file checked. Exits with code 1 and a message on refusal or on any failure.
+ * The path the output is written to: the output name with symbolic links followed, so that a
+ * link stays and the file it points to is replaced. A dangling link gives the path it points to.
+ * Exits with code 1 and a message on a failure or too many links.
  * @param name The output file name from the command line.
- * @param content The diff.
+ * @returns The path of the file to replace or create.
+ */
+function resolvedOutputPath(name: string): string {
+    let path = name;
+    for (let links = 0; links <= maximumSymbolicLinks; links += 1) {
+        try {
+            if (!lstatSync(path).isSymbolicLink()) {
+                return path;
+            }
+            path = resolve(dirname(path), readlinkSync(path));
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                return path;
+            }
+            fail(`Couldn't write file "${name}": ${messageOf(error)}`);
+        }
+    }
+    fail(`Couldn't write file "${name}": more than ${maximumSymbolicLinks} symbolic links`);
+}
+
+/**
+ * Exit with code 1 and a message if an opened output file is one of the inputs.
+ * @param name The output file name from the command line.
+ * @param stats The identity of the opened output file.
  * @param inputs The input files.
  */
-function writeOutputFile(name: string, content: string, inputs: InputFile[]): void {
-    let descriptor: number;
-    try {
-        descriptor = openSync(name, constants.O_WRONLY | constants.O_CREAT, 0o666);
-    } catch (error) {
-        fail(`Couldn't write file "${name}": ${messageOf(error)}`);
-    }
-    let stats: BigIntStats;
-    try {
-        stats = fstatSync(descriptor, exactStatsOptions);
-    } catch (error) {
-        fail(`Couldn't write file "${name}": ${messageOf(error)}`);
-    }
+function rejectInputAsOutput(name: string, stats: BigIntStats, inputs: InputFile[]): void {
     for (const input of inputs) {
         if (input.stats.dev === stats.dev && input.stats.ino === stats.ino) {
             fail(`The output file "${name}" is an input file ("${input.name}")`);
         }
     }
+}
+
+/**
+ * Write the diff through a descriptor to a file that cannot be replaced by renaming (a device
+ * such as /dev/null, a pipe): opened without truncation, compared with the inputs, then written.
+ * Exits with code 1 and a message on refusal or on any failure.
+ * @param name The output file name from the command line.
+ * @param path The resolved output path.
+ * @param content The diff.
+ * @param inputs The input files.
+ */
+function writeOutputInPlace(name: string, path: string, content: string, inputs: InputFile[]): void {
+    let descriptor: number;
+    let stats: BigIntStats;
     try {
-        // A device such as /dev/null cannot be truncated, and needs no truncation.
+        descriptor = openSync(path, constants.O_WRONLY);
+        stats = fstatSync(descriptor, exactStatsOptions);
+    } catch (error) {
+        fail(`Couldn't write file "${name}": ${messageOf(error)}`);
+    }
+    rejectInputAsOutput(name, stats, inputs);
+    try {
+        // A regular file arrives here only if it replaced the path after the first check.
         if (stats.isFile()) {
             ftruncateSync(descriptor, 0);
         }
@@ -234,6 +320,78 @@ function writeOutputFile(name: string, content: string, inputs: InputFile[]): vo
         closeSync(descriptor);
     } catch (error) {
         fail(`Couldn't write file "${name}": ${messageOf(error)}`);
+    }
+}
+
+/**
+ * Write the diff to the output file, refusing an output that is one of the inputs. A regular
+ * file (or a missing one) is never written in place: the diff is written to a new temporary file
+ * in the same directory, flushed, and renamed over the output, so a failure at any point leaves
+ * the previous output as it was and removes the temporary file. An existing output is first
+ * opened for writing (so a read-only output is refused, as before) and the identity (device +
+ * inode) of the opened file is compared with the inputs; the temporary file gets its
+ * permissions. A rename replaces the name and never writes into the file the name named, so a
+ * link made between the check and the rename cannot redirect the diff onto an input. Exits with
+ * code 1 and a message on refusal or on any failure.
+ * @param name The output file name from the command line.
+ * @param content The diff.
+ * @param inputs The input files.
+ */
+function writeOutputFile(name: string, content: string, inputs: InputFile[]): void {
+    const path = resolvedOutputPath(name);
+    let existing: BigIntStats | null = null;
+    try {
+        existing = lstatSync(path, exactStatsOptions);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            fail(`Couldn't write file "${name}": ${messageOf(error)}`);
+        }
+    }
+    if (existing !== null && !existing.isFile()) {
+        writeOutputInPlace(name, path, content, inputs);
+        return;
+    }
+    let mode: number | null = null;
+    if (existing !== null) {
+        try {
+            const descriptor = openSync(path, constants.O_WRONLY);
+            const stats = fstatSync(descriptor, exactStatsOptions);
+            closeSync(descriptor);
+            rejectInputAsOutput(name, stats, inputs);
+            mode = Number(stats.mode & BigInt(0o777));
+        } catch (error) {
+            fail(`Couldn't write file "${name}": ${messageOf(error)}`);
+        }
+    }
+    const temporaryPath = join(dirname(path),
+        `.${basename(path)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+    let descriptor: number;
+    try {
+        descriptor = openSync(temporaryPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o666);
+    } catch (error) {
+        fail(`Couldn't write file "${name}": couldn't create a temporary file next to it: ${messageOf(error)}`);
+    }
+    try {
+        if (mode !== null) {
+            fchmodSync(descriptor, mode);
+        }
+        writeFileSync(descriptor, content);
+        fsyncSync(descriptor);
+        closeSync(descriptor);
+        renameSync(temporaryPath, path);
+    } catch (error) {
+        const message = `Couldn't write file "${name}": ${messageOf(error)}`;
+        try {
+            closeSync(descriptor);
+        } catch (closeError) {
+            // Already closed when the failure came later (fsync, close or rename).
+        }
+        try {
+            unlinkSync(temporaryPath);
+        } catch (unlinkError) {
+            fail(`${message}; the temporary file "${temporaryPath}" could not be removed: ${messageOf(unlinkError)}`);
+        }
+        fail(message);
     }
 }
 

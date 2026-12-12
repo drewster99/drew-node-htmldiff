@@ -73,9 +73,16 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
   autojunk). Every unit of matching work is charged to a budget of 64 per token; once it is
   spent, the ranges left are matched by Myers' O(ND) algorithm, and only a range with more than
   222 insertions and deletions is shown as one balanced replacement.
-- Command line: the diff is written to stdout without an added newline; usage and argument
-  errors go to stderr (exit 1); `--help` prints to stdout and exits 0.
-- Requires Node.js 10 or later.
+- Command line: the program calls itself `htmldiff` (its installed name) in messages and the
+  usage; an input that is not valid UTF-8 is refused (exit 1) instead of having invalid bytes
+  replaced; an output file is replaced by renaming a complete temporary file over it (same
+  directory, permissions kept; a symbolic link stays and its target is replaced; other hard
+  links keep the old content); the diff is written to stdout without an added newline; usage
+  and argument errors go to stderr (exit 1); `--help` prints to stdout and exits 0, and
+  describes every marker form.
+- The internal stages `findMatchingBlocks`, `calculateOperations` and `renderOperations` moved
+  from `diff` to `diff._internal`, which is not part of the supported API (not in the typings).
+- Requires Node.js 10.5 or later (bigint `fstat` in the command line interface).
 
 ### Fixed
 
@@ -123,8 +130,10 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
   inputs and write failures print a message to stderr and exit 1 without a stack trace (other
   exceptions keep theirs); writes to stdout are checked (closed pipe, unwritable descriptor);
   an output that is an input (any spelling, symbolic link or hard link) is refused by comparing
-  the opened output with the opened inputs before truncating, so a link made during the run
-  cannot redirect the write; `--version` and the usage read the version from `package.json`.
+  the opened output with the opened inputs, and the diff reaches the output name only by a
+  rename, so a link made during the run cannot redirect the write onto an input; a failed write
+  leaves the previous output intact and removes its temporary file; `--version` and the usage
+  read the version from `package.json`.
 
 ### Packaging
 
@@ -134,7 +143,9 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
 - Dependency: `entities` `^7.0.1` (the last major version with a CommonJS build). A plain
   `<script>` needs the global `entities` loaded first; AMD loads it by name.
 - Ships only `js/htmldiff.js`, `js/htmldiff.d.ts`, `htmldiff-cli.js`, `README.md`,
-  `CHANGELOG.md`, `LICENSE` and `package.json`; `prepack` builds the CLI.
-- Typings declare `htmlToTokens`, the token type (`string`, `key`, `unterminated`, `implied`,
-  `closedByEndOfInput`, `preformatted`),
-  `InvalidOptionError` and `ReservedAttributeError`, and list the correct default atomic tags.
+  `CHANGELOG.md`, `LICENSE` and `package.json`; `prepack` lints and builds the CLI, and
+  `prepare` builds it, so a git install (`npm install github:drewster99/drew-node-htmldiff#<sha>`)
+  gets the `htmldiff` command.
+- Typings declare the public surface: `diff`, `htmlToTokens`, the token type (`string`, `key`,
+  `unterminated`, `implied`, `closedByEndOfInput`, `preformatted`), `InvalidOptionError` and
+  `ReservedAttributeError`, and list the correct default atomic tags.

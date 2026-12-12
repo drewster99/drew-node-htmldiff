@@ -3,7 +3,7 @@ describe('renderOperations', function(){
 
     beforeEach(function(){
         var diff = require('../js/htmldiff');
-        createToken = diff.findMatchingBlocks.createToken;
+        createToken = diff._internal.findMatchingBlocks.createToken;
 
         tokenize = function(tokens){
             return tokens.map(function(token){
@@ -12,8 +12,8 @@ describe('renderOperations', function(){
         };
 
         cut = function(before, after){
-            var ops = diff.calculateOperations(before, after);
-            return diff.renderOperations(before, after, ops);
+            var ops = diff._internal.calculateOperations(before, after);
+            return diff._internal.renderOperations(before, after, ops);
         };
     });
 

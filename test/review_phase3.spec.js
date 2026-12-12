@@ -16,7 +16,7 @@ describe('Review fixes, Phase 3: comparison keys', function(){
 
     beforeEach(function(){
         diff = require('../js/htmldiff');
-        key = diff.findMatchingBlocks.getKeyForToken;
+        key = diff._internal.findMatchingBlocks.getKeyForToken;
     });
 
     describe('3.1 one attribute parser for every key', function(){
@@ -69,7 +69,7 @@ describe('Review fixes, Phase 3: comparison keys', function(){
             var after = diff.htmlToTokens('<a href=y>t</a>', 'svg');
 
             expect(before[0].key).to.not.equal(after[0].key);
-            var ops = diff.calculateOperations(before, after);
+            var ops = diff._internal.calculateOperations(before, after);
             expect(ops[0].action).to.equal('replace');
         });
 

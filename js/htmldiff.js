@@ -5877,12 +5877,15 @@
     }
 
     /**
-     * Compares two pieces of HTML content and returns the combined content with differences
-     * wrapped in <ins> and <del> tags.
+     * Compares two pieces of HTML content and returns the combined content with the differences
+     * marked: wrapped in <ins> and <del>, or, where a wrapper would be invalid or moved by the
+     * HTML parser, marked by data-diff-node, data-diff-doctype, an inert
+     * <template data-diff-node="del"> or renamed data-diff-deleted-* attributes.
      *
      * @param {string} before The HTML content before the changes.
      * @param {string} after The HTML content after the changes.
-     * @param {string} className (Optional) The class attribute to include in <ins> and <del> tags.
+     * @param {string} className (Optional) The class attribute to include in the <ins> and <del>
+     *      elements (no other marker gets it).
      *      It is HTML-escaped. Null, undefined and '' mean no class.
      * @param {string} dataPrefix (Optional) The data prefix to use for data attributes. The
      *      operation index data attribute will be named `data-${dataPrefix-}operation-index`.
@@ -5894,7 +5897,7 @@
      *     list `iframe,object,math,svg,script,video,head,style,a,textarea` is used.
      *     The list applies to this call only.
      *
-     * @return {string} The combined HTML content with differences wrapped in <ins> and <del> tags.
+     * @return {string} The combined HTML content with the differences marked.
      * @throws {InvalidOptionError} If className, dataPrefix or atomicTags is invalid (checked
      *     first, whatever the inputs).
      * @throws {TypeError} If before or after is not a string.
@@ -5927,15 +5930,19 @@
     diff.InvalidOptionError = InvalidOptionError;
     diff.ReservedAttributeError = ReservedAttributeError;
     diff.htmlToTokens = htmlToTokens;
-    diff.findMatchingBlocks = findMatchingBlocks;
+    // Not part of the supported API (not in the typings, may change in any release): the
+    // stages of `diff`, exported for the tests.
     findMatchingBlocks.findBestMatch = findBestMatch;
     findMatchingBlocks.findAnchors = findAnchors;
     findMatchingBlocks.createMap = createMap;
     findMatchingBlocks.createToken = createToken;
     findMatchingBlocks.createSegment = createSegment;
     findMatchingBlocks.getKeyForToken = getKeyForToken;
-    diff.calculateOperations = calculateOperations;
-    diff.renderOperations = renderOperations;
+    diff._internal = {
+        findMatchingBlocks: findMatchingBlocks,
+        calculateOperations: calculateOperations,
+        renderOperations: renderOperations
+    };
 
     return diff;
 });

@@ -1,10 +1,13 @@
 /**
- * Compares two pieces of HTML content and returns the combined content with differences
- * wrapped in <ins> and <del> tags.
+ * Compares two pieces of HTML content and returns the combined content with the differences
+ * marked: wrapped in `<ins>` and `<del>`, or, where a wrapper would be invalid or moved by the
+ * HTML parser, marked by `data-diff-node`, `data-diff-doctype`, an inert
+ * `<template data-diff-node="del">` or renamed `data-diff-deleted-*` attributes (README,
+ * *Markers*).
  * @param before The HTML content before the changes.
  * @param after The HTML content after the changes.
- * @param className (Optional) The class attribute to include in `<ins>` and `<del>` tags. It is
- * HTML-escaped. `null`, `undefined` and `''` mean no class.
+ * @param className (Optional) The class attribute to include in the `<ins>` and `<del>` elements
+ * (no other marker gets it). It is HTML-escaped. `null`, `undefined` and `''` mean no class.
  * @param dataPrefix (Optional) The data prefix to use for data attributes. The operation index data
  * attribute will be named `data-${dataPrefix-}operation-index`. Only letters, digits and hyphens
  * are accepted. `null`, `undefined` and `''` mean no prefix.
@@ -17,7 +20,7 @@
  * If `null`, `undefined` or `''`, the default list
  * `iframe,object,math,svg,script,video,head,style,a,textarea` is used. The list applies to this
  * call only.
- * @return The combined HTML content with differences wrapped in `<ins>` and `<del>` tags.
+ * @return The combined HTML content with the differences marked.
  * @throws {diff.InvalidOptionError} If `className`, `dataPrefix` or `atomicTags` is invalid
  * (options are validated before any work, whatever the inputs).
  * @throws {TypeError} If `before` or `after` is not a string.

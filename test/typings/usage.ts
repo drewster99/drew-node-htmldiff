@@ -44,6 +44,12 @@ diff.htmlToTokens(42);
 const wrongName: "TypeError" = new diff.InvalidOptionError("m").name;
 // @ts-expect-error A token has no other properties.
 tokens[0].length;
+// @ts-expect-error The internal stages of diff are not declared (Phase 9D.4).
+diff._internal;
+// @ts-expect-error calculateOperations is internal, not declared.
+diff.calculateOperations;
+// @ts-expect-error findMatchingBlocks is internal, not declared.
+diff.findMatchingBlocks;
 
 export { result, withOptions, withNullOptions, withUndefinedOptions, viaDefaultImport,
     tokensWithAtomicTags, tokensWithNull, firstString, firstKey, firstUnterminated, firstImplied,

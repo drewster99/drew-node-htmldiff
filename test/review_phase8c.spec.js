@@ -10,8 +10,8 @@ describe('Review fixes, Phase 8C: matching', function(){
     var structure = require('./helpers/structure');
     var timing = require('./helpers/timing');
     var expectBothSidesRebuilt = structure.expectBothSidesRebuilt;
-    var createToken = diff.findMatchingBlocks.createToken;
-    var createSegment = diff.findMatchingBlocks.createSegment;
+    var createToken = diff._internal.findMatchingBlocks.createToken;
+    var createSegment = diff._internal.findMatchingBlocks.createSegment;
 
     function del(index, content){
         return '<del data-operation-index="' + index + '">' + content + '</del>';
@@ -41,7 +41,7 @@ describe('Review fixes, Phase 8C: matching', function(){
 
     function matches(before, after){
         var segment = createSegment(before, after, 0, 0);
-        return diff.findMatchingBlocks(segment).map(function(match){
+        return diff._internal.findMatchingBlocks(segment).map(function(match){
             return [match.startInBefore, match.startInAfter, match.length];
         });
     }
@@ -59,7 +59,7 @@ describe('Review fixes, Phase 8C: matching', function(){
     }
 
     /**
-     * The reviewer's table (K2-3): five columns of Yes/No/N/A cells, two cells edited.
+     * The reviewer's table (B2-3): five columns of Yes/No/N/A cells, two cells edited.
      */
     function yesNoTable(rows){
         var random = randomGenerator(7);
@@ -84,7 +84,7 @@ describe('Review fixes, Phase 8C: matching', function(){
         return {before: html(cells), after: html(edited)};
     }
 
-    /** Plain text made only of common words (K2-3), two words edited. */
+    /** Plain text made only of common words (B2-3), two words edited. */
     function commonWords(wordCount){
         var random = randomGenerator(11);
         var vocabulary = ['the', 'of', 'and', 'to', 'a', 'in', 'is', 'it', 'you', 'that', 'he',
@@ -102,7 +102,7 @@ describe('Review fixes, Phase 8C: matching', function(){
     /**
      * Paragraphs of words drawn from a vocabulary of the given size with the given skew (1:
      * uniform, like filler text; 2: a few words common, most rare, like prose), every 10th
-     * paragraph replaced (K2-4).
+     * paragraph replaced (B2-4).
      */
     function everyTenthParagraphReplaced(paragraphCount, vocabularySize, skew){
         var random = randomGenerator(3);
@@ -219,7 +219,7 @@ describe('Review fixes, Phase 8C: matching', function(){
     }
 
     describe('8C.1 equal prefixes and suffixes; ranges of popular tokens', function(){
-        it('should mark only the changed word after 120 repeated words (C2-12)', function(){
+        it('should mark only the changed word after 120 repeated words (A2-12)', function(){
             var prefix = repeated('x ', 120).join('');
 
             expect(diff(prefix + 'A', prefix + 'B')).to.equal(prefix + del(1, 'A') + ins(1, 'B'));
@@ -254,7 +254,7 @@ describe('Review fixes, Phase 8C: matching', function(){
         });
 
         [[30, 2], [100, 2], [300, 2]].forEach(function(row){
-            it('should mark only the 2 edited cells of a ' + row[0] + '-row Yes/No table (K2-3)',
+            it('should mark only the 2 edited cells of a ' + row[0] + '-row Yes/No table (B2-3)',
                     function(){
                 var table = yesNoTable(row[0]);
 
@@ -266,7 +266,7 @@ describe('Review fixes, Phase 8C: matching', function(){
             });
         });
 
-        it('should mark only the 2 edited words of 3,000 common words (K2-3)', function(){
+        it('should mark only the 2 edited words of 3,000 common words (B2-3)', function(){
             var text = commonWords(3000);
 
             var output = expectBothSidesRebuilt(text.before, text.after, null);
@@ -277,7 +277,7 @@ describe('Review fixes, Phase 8C: matching', function(){
     });
 
     describe('8C.2 anchors', function(){
-        var findAnchors = diff.findMatchingBlocks.findAnchors;
+        var findAnchors = diff._internal.findMatchingBlocks.findAnchors;
 
         function anchors(before, after){
             return findAnchors(createSegment(tokenize(before), tokenize(after), 0, 0));
@@ -319,7 +319,7 @@ describe('Review fixes, Phase 8C: matching', function(){
         it('should anchor only within the segment', function(){
             var before = tokenize(['a', 'b', 'c', 'a']);
             var after = tokenize(['a', 'b', 'c', 'a']);
-            var segment = diff.findMatchingBlocks.createSegment(before, after, 1, 1);
+            var segment = diff._internal.findMatchingBlocks.createSegment(before, after, 1, 1);
 
             // 'a' occurs twice in the documents but once in the range [1, 4).
             expect(findAnchors(segment)).to.eql([[1, 1], [2, 2], [3, 3]]);
@@ -406,7 +406,7 @@ describe('Review fixes, Phase 8C: matching', function(){
         });
     });
 
-    describe('8C.2 matching time grows near-linearly (K2-4, C2)', function(){
+    describe('8C.2 matching time grows near-linearly (B2-4, A2)', function(){
         this.timeout(120000);
 
         // Quadrupling the input: linear work takes about 4 times as long, quadratic work 16
@@ -506,7 +506,7 @@ describe('Review fixes, Phase 8C: matching', function(){
             var afterTokens = diff.htmlToTokens(input.after);
             var segment = createSegment(beforeTokens, afterTokens, 0, 0);
 
-            diff.findMatchingBlocks(segment);
+            diff._internal.findMatchingBlocks(segment);
 
             expect(segment.work.exhausted).to.equal(false);
         });

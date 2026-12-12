@@ -63,10 +63,10 @@ describe('Review fixes, Phase 4: matching memory and time', function(){
                         function(){
                     var beforeTokens = diff.htmlToTokens(testCase.before, testCase.atomicTags);
                     var afterTokens = diff.htmlToTokens(testCase.after, testCase.atomicTags);
-                    var segment = diff.findMatchingBlocks.createSegment(
+                    var segment = diff._internal.findMatchingBlocks.createSegment(
                         beforeTokens, afterTokens, 0, 0);
 
-                    var matches = diff.findMatchingBlocks(segment).map(function(match){
+                    var matches = diff._internal.findMatchingBlocks(segment).map(function(match){
                         return [match.startInBefore, match.startInAfter, match.length];
                     });
 

@@ -4,7 +4,7 @@ describe('Diff', function(){
     beforeEach(function(){
       cut = require('../js/htmldiff');
       html_to_tokens = cut.htmlToTokens;
-      calculate_operations = cut.calculateOperations;
+      calculate_operations = cut._internal.calculateOperations;
     });
   
     describe('When both inputs are the same', function(){

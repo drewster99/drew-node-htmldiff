@@ -69,7 +69,7 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
         var afterTokens = diff.htmlToTokens(after, atomicTags);
         var positionInBefore = 0;
         var positionInAfter = 0;
-        diff.calculateOperations(beforeTokens, afterTokens).forEach(function(op){
+        diff._internal.calculateOperations(beforeTokens, afterTokens).forEach(function(op){
             expect(op.startInBefore).to.equal(positionInBefore);
             expect(op.startInAfter).to.equal(positionInAfter);
             var deleted = op.action === 'insert' ? [] :
@@ -290,7 +290,7 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
             var beforeTokens = tokens.before;
             var afterTokens = tokens.after;
 
-            var ops = diff.calculateOperations(beforeTokens, afterTokens);
+            var ops = diff._internal.calculateOperations(beforeTokens, afterTokens);
 
             // Time is checked by its growth (see helpers/timing.js): the absolute limit of
             // 2,000 ms failed at load averages of 65-80. Quadrupling the input: linear work about
@@ -298,7 +298,7 @@ describe('Review fixes, Phase 7: balanced change regions', function(){
             timing.expectGrowthBelow(function(size){
                 var sized = renamedTokens(size);
                 return function(){
-                    diff.calculateOperations(sized.before, sized.after);
+                    diff._internal.calculateOperations(sized.before, sized.after);
                 };
             }, 1000, 4, 8);
             expect(ops).to.eql([{action: 'replace', startInBefore: 0,

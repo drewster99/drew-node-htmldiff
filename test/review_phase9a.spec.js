@@ -1,7 +1,7 @@
 // Phase 9A of docs/plans/2026-12-11-review-fixes.md: tokenizer and comparison fixes from the
-// third review (C3 = Codex, K3 = Claude). Every case is also checked with a real HTML5 parser
-// (test/helpers/dom.js): markers are elements, and the parsed output projected to each side is
-// the parsed input of that side.
+// third review (Review 3: A3 = first reviewer, B3 = second reviewer). Every case is also checked
+// with a real HTML5 parser (test/helpers/dom.js): markers are elements, and the parsed output
+// projected to each side is the parsed input of that side.
 var diff = require('../js/htmldiff');
 var dom = require('./helpers/dom');
 var structure = require('./helpers/structure');
@@ -21,7 +21,7 @@ function hasMarker(output){
 
 describe('Review phase 9A', function(){
     describe('9A.1 unclosed raw text and plaintext elements at the end of the input', function(){
-        it('should mark a changed unclosed textarea, closing it (K3-1, C3-3)', function(){
+        it('should mark a changed unclosed textarea, closing it (B3-1, A3-3)', function(){
             var output = expectDomProjections('<p>x</p><textarea>old text',
                 '<p>x</p><textarea>new text');
             expect(output).to.equal('<p>x</p>' +
@@ -29,19 +29,19 @@ describe('Review phase 9A', function(){
                 '<ins data-operation-index="1"><textarea>new text</textarea></ins>');
         });
 
-        it('should mark a changed unclosed textarea alone (C3-3)', function(){
+        it('should mark a changed unclosed textarea alone (A3-3)', function(){
             var output = expectDomProjections('<textarea>old', '<textarea>new');
             expect(output).to.equal('<del data-operation-index="0"><textarea>old</textarea></del>' +
                 '<ins data-operation-index="0"><textarea>new</textarea></ins>');
         });
 
-        it('should mark an inserted unclosed xmp (K3-1)', function(){
+        it('should mark an inserted unclosed xmp (B3-1)', function(){
             var output = expectDomProjections('<p>x</p>', '<p>x</p><xmp>inserted visible');
             expect(output).to.equal('<p>x</p>' +
                 '<ins data-operation-index="1"><xmp>inserted visible</xmp></ins>');
         });
 
-        it('should show an unclosed textarea that gains its end tag once (K3-1)', function(){
+        it('should show an unclosed textarea that gains its end tag once (B3-1)', function(){
             var output = expectDomProjections('<textarea>abc',
                 '<textarea>abc</textarea><p>new</p>');
             expect(output.match(/abc/g)).to.have.length(1);
@@ -85,12 +85,12 @@ describe('Review phase 9A', function(){
             expectDomProjections('<textarea>a</texta', '<textarea>b</texta');
         });
 
-        it('should show a deleted unclosed plaintext as deleted text (K3-1)', function(){
+        it('should show a deleted unclosed plaintext as deleted text (B3-1)', function(){
             var output = expectDomProjections('<p>x</p><plaintext>deleted text', '<p>x</p>');
             expect(output).to.equal('<p>x</p><del data-operation-index="1">deleted text</del>');
         });
 
-        it('should show a changed plaintext as deleted text and an inserted plaintext (C3-3)',
+        it('should show a changed plaintext as deleted text and an inserted plaintext (A3-3)',
             function(){
                 var output = expectDomProjections('<plaintext>old', '<plaintext>new');
                 expect(output).to.equal('<del data-operation-index="0">old</del>' +
@@ -121,7 +121,7 @@ describe('Review phase 9A', function(){
     });
 
     describe('9A.2 removed comments never turn text into markup', function(){
-        it('should keep a comment after a literal "<" (C3-1)', function(){
+        it('should keep a comment after a literal "<" (A3-1)', function(){
             var output = expectDomProjections('<<!-- -->b>old', '<<!-- -->b>new');
             expect(output).to.equal('<<!-- -->b><del data-operation-index="1">old</del>' +
                 '<ins data-operation-index="1">new</ins>');
@@ -165,7 +165,7 @@ describe('Review phase 9A', function(){
         var before = '<script type="text/plain"><!--<script></script>old--></script>';
         var after = '<script type="text/plain"><!--<script></script>new--></script>';
 
-        it('should replace a script whose double-escaped text holds "</script>" (C3-2)',
+        it('should replace a script whose double-escaped text holds "</script>" (A3-2)',
             function(){
                 expect(tokenStrings(before)).to.eql([before]);
                 var output = expectDomProjections(before, after);
@@ -207,14 +207,14 @@ describe('Review phase 9A', function(){
     });
 
     describe('9A.4 svg and math namespaces and HTML integration points', function(){
-        it('should keep a textarea in a foreignObject one token (C3-5)', function(){
+        it('should keep a textarea in a foreignObject one token (A3-5)', function(){
             var before = '<svg><foreignObject><textarea>x</textarea></foreignObject></svg>';
             var after = '<svg><foreignObject><textarea>y</textarea></foreignObject></svg>';
             expect(tokenStrings(before, 'z')).to.contain('<textarea>x</textarea>');
             expectDomProjections(before, after, {atomicTags: 'z'});
         });
 
-        it('should read a textarea in a foreignObject of an atomic svg as raw text (C3-5)',
+        it('should read a textarea in a foreignObject of an atomic svg as raw text (A3-5)',
             function(){
                 var html = '<svg><foreignObject><textarea><b data-diff-node>x</b></textarea>' +
                     '</foreignObject></svg>';
@@ -225,7 +225,7 @@ describe('Review phase 9A', function(){
                 expect(tokenStrings(svg + 'z')).to.eql([svg, 'z']);
             });
 
-        it('should keep a deleted svg style balanced (C3-5)', function(){
+        it('should keep a deleted svg style balanced (A3-5)', function(){
             var output = expectDomProjections('<svg><style>.x{}</style><g></g></svg>',
                 '<svg><g></g></svg>', {atomicTags: 'z'});
             expect(structure.nestingErrors(output)).to.eql([]);
@@ -320,13 +320,13 @@ describe('Review phase 9A', function(){
     });
 
     describe('9A.5 whitespace in pre and listing, and non-breaking spaces', function(){
-        it('should mark a whitespace change in <pre> (C3-8)', function(){
+        it('should mark a whitespace change in <pre> (A3-8)', function(){
             var output = expectDomProjections('<pre>A  B</pre>', '<pre>A B</pre>');
             expect(output).to.equal('<pre>A<del data-operation-index="1">  </del>' +
                 '<ins data-operation-index="1"> </ins>B</pre>');
         });
 
-        it('should mark removed indentation and blank lines in <pre> (K3-4)', function(){
+        it('should mark removed indentation and blank lines in <pre> (B3-4)', function(){
             var output = expectDomProjections('<pre>if x:\n    y()\n</pre>',
                 '<pre>if x:\ny()\n</pre>');
             expect(hasMarker(output)).to.equal(true);
@@ -341,7 +341,7 @@ describe('Review phase 9A', function(){
                     '<ins data-operation-index="1">  </ins>b</listing>');
         });
 
-        it('should compare a link in <pre> with its whitespace (C3-8)', function(){
+        it('should compare a link in <pre> with its whitespace (A3-8)', function(){
             var output = expectDomProjections('<pre><a href="x">A  B</a></pre>',
                 '<pre><a href="x">A B</a></pre>');
             expect(hasMarker(output)).to.equal(true);
@@ -371,7 +371,7 @@ describe('Review phase 9A', function(){
             expect(diff('<p>A&nbsp;B</p>', '<p>A\u00A0B</p>')).to.equal('<p>A\u00A0B</p>');
         });
 
-        it('should not show the newline HTML drops after <pre> (C3-8)', function(){
+        it('should not show the newline HTML drops after <pre> (A3-8)', function(){
             var output = expectDomProjections('<pre></pre>', '<pre>\nx</pre>');
             expect(output).to.equal('<pre>\n<ins data-operation-index="1">x</ins></pre>');
             expectDomProjections('<pre>\nx</pre>', '<pre></pre>');
@@ -395,7 +395,7 @@ describe('Review phase 9A', function(){
     });
 
     describe('9A.6 word boundaries from decoded text', function(){
-        it('should compare a numeric reference inside a word with its character (C3)',
+        it('should compare a numeric reference inside a word with its character (A3)',
             function(){
                 expect(tokenStrings('abc&#65;d')).to.eql(['abc&#65;d']);
                 expect(diff('abc&#65;d', 'abcAd')).to.equal('abcAd');
@@ -404,7 +404,7 @@ describe('Review phase 9A', function(){
                     '<ins data-operation-index="1">f</ins></p>');
             });
 
-        it('should compare a literal "&" with &amp; (K3-11)', function(){
+        it('should compare a literal "&" with &amp; (B3-11)', function(){
             expect(tokenStrings('AT&T')).to.eql(['AT&', 'T']);
             expect(tokenStrings('AT&amp;T')).to.eql(['AT&amp;', 'T']);
             expect(diff('AT&T', 'AT&amp;T')).to.equal('AT&amp;T');
@@ -447,18 +447,18 @@ describe('Review phase 9A', function(){
     });
 
     describe('9A.7 tag keys from the tag state machine', function(){
-        it('should tell names that differ after U+1680 apart (C3)', function(){
+        it('should tell names that differ after U+1680 apart (A3)', function(){
             var output = expectDomProjections('<x-a\u1680b>x</x-a\u1680b>',
                 '<x-a\u1680c>x</x-a\u1680c>');
             expect(hasMarker(output)).to.equal(true);
         });
 
-        it('should compare <div/> with <div> (C3)', function(){
+        it('should compare <div/> with <div> (A3)', function(){
             expect(diff('<div/>x</div>', '<div>x</div>')).to.equal('<div>x</div>');
         });
 
         it('should key end tags by their parsed name', function(){
-            var key = diff.findMatchingBlocks.getKeyForToken;
+            var key = diff._internal.findMatchingBlocks.getKeyForToken;
             expect(key('</P >')).to.equal('</p>');
             expect(key('</p/>')).to.equal('</p>');
             expect(key('<DIV/>')).to.equal('<div>');
@@ -467,7 +467,7 @@ describe('Review phase 9A', function(){
     });
 
     describe('9A.8 data prefix case', function(){
-        it('should reject a reserved attribute whatever the prefix case (C3-7, K3-7)',
+        it('should reject a reserved attribute whatever the prefix case (A3-7, B3-7)',
             function(){
                 expect(function(){
                     diff('<p data-f-operation-index=8></p>', '', null, 'F');

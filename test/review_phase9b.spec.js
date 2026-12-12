@@ -1,8 +1,9 @@
 // Phase 9B of docs/plans/2026-12-11-review-fixes.md: rendering and key fixes from the third review
-// (C3 = Codex, K3 = Claude), and the rows added during the phase (9B.8 misnested formatting
-// elements, 9B.9 a non-breaking space compares equal to a space). Every case is also checked with
-// a real HTML5 parser (test/helpers/dom.js): markers are elements, the parsed output projected to
-// each side is the parsed input of that side, and a document keeps the after document's mode.
+// (Review 3: A3 = first reviewer, B3 = second reviewer), and the rows added during the phase
+// (9B.8 misnested formatting elements, 9B.9 a non-breaking space compares equal to a space).
+// Every case is also checked with a real HTML5 parser (test/helpers/dom.js): markers are
+// elements, the parsed output projected to each side is the parsed input of that side, and a
+// document keeps the after document's mode.
 var parse5 = require('parse5');
 var diff = require('../js/htmldiff');
 var dom = require('./helpers/dom');
@@ -51,7 +52,7 @@ function textOf(node){
 describe('Review phase 9B', function(){
     describe('9B.1 elements that only fit a specific parent are marked on their start tag',
         function(){
-            it('should mark changed atomic table rows on their tags (C3-6)', function(){
+            it('should mark changed atomic table rows on their tags (A3-6)', function(){
                 var output = expectBothDirections(
                     '<table><tbody><tr><td>x</td></tr></tbody></table>',
                     '<table><tbody><tr><td>y</td></tr></tbody></table>', {atomicTags: 'tr'});
@@ -61,7 +62,7 @@ describe('Review phase 9B', function(){
                     '</tbody></table>');
             });
 
-            it('should mark a deleted atomic cell and list item on their tags (K3-5)', function(){
+            it('should mark a deleted atomic cell and list item on their tags (B3-5)', function(){
                 var output = expectBothDirections(
                     '<table><tr><td>a</td><td>b</td></tr></table>',
                     '<table><tr><td>b</td></tr></table>', {atomicTags: 'b,span,td'});
@@ -96,7 +97,7 @@ describe('Review phase 9B', function(){
                 });
             });
 
-            it('should show a changed option as the old and the new option, each marked (K3-6)',
+            it('should show a changed option as the old and the new option, each marked (B3-6)',
                 function(){
                     var output = expectBothDirections('<select><option>Red</option></select>',
                         '<select><option>Blue</option></select>');
@@ -130,13 +131,13 @@ describe('Review phase 9B', function(){
         });
 
     describe('9B.2 elements left open end where HTML ends them', function(){
-        it('should mark a removed unclosed bold element (K3-2)', function(){
+        it('should mark a removed unclosed bold element (B3-2)', function(){
             var output = expectBothDirections('<div><b>x</div><p>y</p>',
                 '<div>x</div><p>y</p>');
             expect(hasMarker(output)).to.equal(true);
         });
 
-        it('should not put new text in an unclosed deleted element (K3-2)', function(){
+        it('should not put new text in an unclosed deleted element (B3-2)', function(){
             var output = expectBothDirections('<p>keep <i>old', '<p>keep new');
             expect(output).to.equal('<p>keep ' +
                 '<i data-diff-node="del" data-operation-index="1">' +
@@ -163,7 +164,7 @@ describe('Review phase 9B', function(){
                 expectBothDirections('<div>a</br>b</div>', '<div>ab</div>');
             });
 
-        it('should not let a deleted unclosed svg or math take in inserted content (K3-2)',
+        it('should not let a deleted unclosed svg or math take in inserted content (B3-2)',
             function(){
                 expectBothDirections('<div><svg><g></div><p title="x">y</p>',
                     '<div></div><p title="x">z</p>', {atomicTags: 'z'});
@@ -178,7 +179,7 @@ describe('Review phase 9B', function(){
     });
 
     describe('9B.3 implied end tags written out before a change', function(){
-        it('should keep deleted text out of the element whose end tag is implied (K3-8)',
+        it('should keep deleted text out of the element whose end tag is implied (B3-8)',
             function(){
                 var output = expectBothDirections('<p>a</p>x<div>y</div>', '<p>a<div>y</div>');
                 expect(output).to.equal('<p>a</p><del data-operation-index="1">x</del>' +
@@ -200,7 +201,7 @@ describe('Review phase 9B', function(){
     });
 
     describe('9B.4 implied head and doctype', function(){
-        it('should show one new title in an implied head (C3-10)', function(){
+        it('should show one new title in an implied head (A3-10)', function(){
             var before = '<!doctype html><title>A</title><p>x</p>';
             var after = '<!doctype html><title>B</title><p>x</p>';
             var output = expectBothDirections(before, after);
@@ -230,7 +231,7 @@ describe('Review phase 9B', function(){
                 '<!doctype html><p>x</p>');
         });
 
-        it('should emit an inserted doctype first, unwrapped, and record it (C3-11)',
+        it('should emit an inserted doctype first, unwrapped, and record it (A3-11)',
             function(){
                 var output = expectDomProjections('<p>x</p>', '<!doctype html><p>x</p>');
                 expect(output).to.equal('<!doctype html>' +
@@ -269,7 +270,7 @@ describe('Review phase 9B', function(){
     });
 
     describe('9B.5 ids renamed in every deleted start tag', function(){
-        it('should rename ids inside a deleted atomic element (C3-12)', function(){
+        it('should rename ids inside a deleted atomic element (A3-12)', function(){
             var output = expectBothDirections('<a href="/x"><b id="n">x</b></a>',
                 '<a href="/x"><b id="n">y</b></a>');
             expect(output.match(/ id="n"/g)).to.have.length(1);
@@ -293,7 +294,7 @@ describe('Review phase 9B', function(){
     });
 
     describe('9B.6 deleted content does not act', function(){
-        it('should make deleted iframes, embeds and objects inert (C3-13)', function(){
+        it('should make deleted iframes, embeds and objects inert (A3-13)', function(){
             var output = expectDomProjections('<iframe srcdoc="old"></iframe><p>x</p>',
                 '<p>x</p>');
             expect(output).to.equal('<template data-diff-node="del" data-operation-index="0">' +
@@ -305,7 +306,7 @@ describe('Review phase 9B', function(){
             expect(output).to.match(/^<template data-diff-node="del"[^>]*><object/);
         });
 
-        it('should rename event handlers and autoplay in deleted content (K3-10)', function(){
+        it('should rename event handlers and autoplay in deleted content (B3-10)', function(){
             var output = expectDomProjections('<p><img src="a" onerror="x()">a</p>',
                 '<p>a</p>');
             expect(output).to.contain('data-diff-deleted-onerror="x()"');
@@ -325,7 +326,7 @@ describe('Review phase 9B', function(){
         });
 
         it('should keep the visible text of a deleted element holding a style or script ' +
-            '(K3-10)', function(){
+            '(B3-10)', function(){
             var output = expectDomProjections('<p>a</p><div>Hello<script>x()</script></div>',
                 '<p>a</p>', {atomicTags: 'div'});
             var parsed = elements(parse5.parseFragment(output));
@@ -369,7 +370,7 @@ describe('Review phase 9B', function(){
     });
 
     describe('9B.7 structured keys for objects and resource attributes', function(){
-        it('should not let an object data key collide with written markup (C3-9)', function(){
+        it('should not let an object data key collide with written markup (A3-9)', function(){
             var output = expectBothDirections('<object src="x">T</object>',
                 '<object data="x">T</object>');
             expect(hasMarker(output)).to.equal(true);
@@ -381,7 +382,7 @@ describe('Review phase 9B', function(){
                 .to.equal(true);
         });
 
-        it('should mark changed resource and value attributes (K3-9)', function(){
+        it('should mark changed resource and value attributes (B3-9)', function(){
             [
                 ['<p><img src="a" srcset="a 1x">x</p>', '<p><img src="a" srcset="b 1x">x</p>'],
                 ['<p><img srcset="a 1x">x</p>', '<p><img srcset="b 1x">x</p>'],

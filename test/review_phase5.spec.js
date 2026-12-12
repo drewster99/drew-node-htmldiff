@@ -86,7 +86,7 @@ describe('Review fixes, Phase 5: rendering', function(){
             var before = tokens([['a', 'a'], [' ', 'space'], ['b', 'b']]);
             var after = tokens([['x', 'x'], [' ', 'space'], ['y', 'y']]);
 
-            expect(diff.calculateOperations(before, after)).to.eql([{
+            expect(diff._internal.calculateOperations(before, after)).to.eql([{
                 action: 'replace',
                 startInBefore: 0,
                 endInBefore: 2,
@@ -99,7 +99,7 @@ describe('Review fixes, Phase 5: rendering', function(){
             var before = tokens([['a', 'a'], [' ', 'space'], ['k', 'k'], ['b', 'b']]);
             var after = tokens([['x', 'x'], [' ', 'space'], ['k', 'k'], ['y', 'y']]);
 
-            expect(diff.calculateOperations(before, after).map(function(op){
+            expect(diff._internal.calculateOperations(before, after).map(function(op){
                 return op.action;
             })).to.eql(['replace', 'equal', 'replace']);
         });

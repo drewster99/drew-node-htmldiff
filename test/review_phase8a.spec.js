@@ -9,7 +9,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
     var timing = require('./helpers/timing');
     var nestingErrors = structure.nestingErrors;
     var expectBothSidesRebuilt = structure.expectBothSidesRebuilt;
-    var key = diff.findMatchingBlocks.getKeyForToken;
+    var key = diff._internal.findMatchingBlocks.getKeyForToken;
 
     function strings(html, atomicTags){
         return diff.htmlToTokens(html, atomicTags).map(function(token){
@@ -46,7 +46,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             expect(tokens[2].unterminated).to.equal(true);
         });
 
-        it('should not move diff markup into the attribute (K2-1)', function(){
+        it('should not move diff markup into the attribute (B2-1)', function(){
             var before = '<p title="x>old ' + live;
             var after = '<p title="x>new ' + live;
 
@@ -78,14 +78,14 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
     });
 
     describe('8A.2 one tag state machine', function(){
-        it('should read "=" at the start of an attribute name as part of the name (K2-2)', function(){
+        it('should read "=" at the start of an attribute name as part of the name (B2-2)', function(){
             expect(strings('<p ="x>old text</p><p>y">z</p>'))
                 .to.eql(['<p ="x>', 'old', ' ', 'text', '</p>', '<p>', 'y"', '>', 'z', '</p>']);
             expect(strings('<p a="1" ="x>t</p>')).to.eql(['<p a="1" ="x>', 't', '</p>']);
             expect(strings('<p / ="x>t</p>')).to.eql(['<p / ="x>', 't', '</p>']);
         });
 
-        it('should show a text change after such an attribute (K2-2)', function(){
+        it('should show a text change after such an attribute (B2-2)', function(){
             var output = diff('<p ="x>old text</p><p>y">z</p>', '<p ="x>new text</p><p>y">z</p>');
 
             expect(output).to.equal('<p ="x>' + del(1, 'old') + ins(1, 'new') +
@@ -99,7 +99,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             expect(key('<img src=a/>')).to.not.equal(key('<img src="a">'));
         });
 
-        it('should not treat a "/" ending an unquoted value as self-closing (C2-1)', function(){
+        it('should not treat a "/" ending an unquoted value as self-closing (A2-1)', function(){
             var output = diff('<div data-url=/a/>A</div>', '<p>A</p>');
 
             expect(output).to.equal(
@@ -144,7 +144,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             expect(tokens[0].key).to.equal('ab');
         });
 
-        it('should not form a character reference across a comment (C2-2)', function(){
+        it('should not form a character reference across a comment (A2-2)', function(){
             expect(diff('<p>&<!--x-->copy;</p>', '<p>&<!--x-->copy;!</p>'))
                 .to.equal('<p>&<!--x-->copy;' + ins(1, '!') + '</p>');
             expect(key('&<!--x-->copy;')).to.not.equal(key('&copy;'));
@@ -199,7 +199,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             expect(strings('<title>a</titlex></title> b')).to.eql(['<title>a</titlex></title>', ' ', 'b']);
         });
 
-        it('should skip a raw-text child when scanning an atomic element (K2-6)', function(){
+        it('should skip a raw-text child when scanning an atomic element (B2-6)', function(){
             var before = '<a href=x><script>s="</a>"; old()</script></a> z';
             var after = '<a href=x><script>s="</a>"; new()</script></a> z';
 
@@ -214,7 +214,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
                 .to.eql(['<a href=x><textarea></a> old</textarea></a>', ' ', 'z']);
         });
 
-        it('should skip a title inside an atomic head (C2-3)', function(){
+        it('should skip a title inside an atomic head (A2-3)', function(){
             var before = '<head><title>x</head> A</title></head><p>p</p>';
             var after = '<head><title>x</head> B</title></head><p>p</p>';
 
@@ -237,7 +237,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             expect(strings('x<!-- a b')).to.eql(['x']);
         });
 
-        it('should not hide a deletion behind an unterminated comment (K2-5)', function(){
+        it('should not hide a deletion behind an unterminated comment (B2-5)', function(){
             var output = diff('<p>keep</p><p>removed para</p>', '<p>keep <!-- x</p>');
 
             expect(output).to.not.contain('<!--');
@@ -252,7 +252,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             expect(diff.htmlToTokens('a <![CDATA[ b')[2].unterminated).to.equal(true);
         });
 
-        it('should read a CDATA section in svg content (K2-5)', function(){
+        it('should read a CDATA section in svg content (B2-5)', function(){
             expect(strings('<svg><![CDATA[ a > b ]]></svg>', 'a'))
                 .to.eql(['<svg>', '<![CDATA[ a > b ]]>', '</svg>']);
             // 9B.2: the svg ends before the unterminated last token (an implied end, '').
@@ -273,7 +273,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
     });
 
     describe('8A.6 ASCII-only case folding', function(){
-        it('should not fold non-ASCII letters in tag names (C2-10)', function(){
+        it('should not fold non-ASCII letters in tag names (A2-10)', function(){
             expect(diff('<x-Å>a</x-Å>', '<x-å>a</x-å>')).to.equal(
                 '<x-Å data-diff-node="del" data-operation-index="0">' + del(0, 'a') + '</x-Å>' +
                 '<x-å data-diff-node="ins" data-operation-index="0">' + ins(0, 'a') + '</x-å>');
@@ -299,7 +299,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
     });
 
     describe('8A.7 character references are decoded as HTML does', function(){
-        it('should treat a named reference and its character as equal text (C2-11)', function(){
+        it('should treat a named reference and its character as equal text (A2-11)', function(){
             expect(key('&copy;')).to.equal(key('©'));
             expect(diff('<p>a &copy; b</p>', '<p>a © b</p>')).to.equal('<p>a © b</p>');
             expect(key('<a>&copy;</a>')).to.equal(key('<a>©</a>'));
@@ -311,7 +311,7 @@ describe('Review fixes, Phase 8A: tokenizer', function(){
             expect(key('&ampx')).to.equal(key('&amp;x'));
         });
 
-        it('should remap numeric references 0x80-0x9F as HTML does (C2-11)', function(){
+        it('should remap numeric references 0x80-0x9F as HTML does (A2-11)', function(){
             expect(key('<a href="&#128;">t</a>')).to.equal(key('<a href="€">t</a>'));
             expect(key('<a href="&#128;">t</a>')).to.not.equal(key('<a href="\u0080">t</a>'));
             expect(key('&#x80;')).to.equal(key('€'));

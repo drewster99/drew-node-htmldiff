@@ -178,9 +178,9 @@ describe('Review fixes, Phase 1: caller options', function(){
         it('should treat an atomic element as wrappable using the list of that call', function(){
             var before = diff.htmlToTokens('<p>x</p>', 'x-note');
             var after = diff.htmlToTokens('<p>x</p><x-note>n</x-note>', 'x-note');
-            var ops = diff.calculateOperations(before, after);
+            var ops = diff._internal.calculateOperations(before, after);
 
-            expect(diff.renderOperations(before, after, ops, null, null, 'x-note')).to.equal(
+            expect(diff._internal.renderOperations(before, after, ops, null, null, 'x-note')).to.equal(
                 '<p>x</p><ins data-operation-index="1"><x-note>n</x-note></ins>');
         });
     });
