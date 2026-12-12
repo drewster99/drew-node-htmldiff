@@ -413,17 +413,25 @@ function reconstruct(output, side, atomicTags){
 }
 
 /**
- * The keys of a document joined, without whitespace tokens. Keys, because an unchanged token
- * is shown in the after document's spelling (the keys are equal); without whitespace, because
- * whitespace that only the before document has gets no marker and is not shown (5.1), which
- * also joins the words around it.
+ * The key of a token for the before-side comparison: a whitespace token's key without its
+ * collapsible (HTML) whitespace, so that only non-breaking and other Unicode spaces remain;
+ * any other key as it is. Since 9A a non-breaking space is not a space, and a run such as
+ * `&nbsp; ` is one token, so the collapsible part is removed from the key rather than the
+ * token dropped.
+ */
+function comparableKey(token){
+    return /^\s+$/.test(token.key) ? token.key.replace(/[ \t\n\f\r]+/g, '') : token.key;
+}
+
+/**
+ * The keys of a document joined, without collapsible whitespace (see comparableKey). Keys,
+ * because an unchanged token is shown in the after document's spelling (the keys are equal);
+ * without collapsible whitespace, because whitespace that only the before document has gets no
+ * marker and is not shown (5.1), which also joins the words around it, and whitespace only
+ * the after document has is shown unmarked.
  */
 function joinedKeys(html, atomicTags){
-    return diff.htmlToTokens(html, atomicTags).filter(function(token){
-        return token.key !== ' ';
-    }).map(function(token){
-        return token.key;
-    }).join('');
+    return diff.htmlToTokens(html, atomicTags).map(comparableKey).join('');
 }
 
 var DEFAULT_ATOMIC_TAGS = 'iframe,object,math,svg,script,video,head,style,a,textarea';
@@ -476,11 +484,8 @@ function keysWithoutUnpairedTags(html, atomicTags){
         }
     });
     return tokens.filter(function(token, index){
-        return token.key !== ' ' && (paired[index] ||
-            (!token.implied && !ELEMENT_TAG.test(token.string.trim())));
-    }).map(function(token){
-        return token.key;
-    }).join('');
+        return paired[index] || (!token.implied && !ELEMENT_TAG.test(token.string.trim()));
+    }).map(comparableKey).join('');
 }
 
 /**
@@ -489,7 +494,9 @@ function keysWithoutUnpairedTags(html, atomicTags){
  * (up to the end tags HTML implies, see explicitEndTags), and the before document's keys without
  * whitespace. These are the documented losses: comments
  * (removed by the tokenizer), the before document's spelling of unchanged tokens, and
- * whitespace only the before document has.
+ * whitespace only the before document has. Since 9A, when the HTML parser reads both documents
+ * as the library models them (see dom.modeledAsHtml), the parse5 checks of test/helpers/dom.js
+ * must pass too.
  *
  * A document that is not properly nested has tags without a partner; no balanced change can
  * hold them, and they are emitted unmarked, as before Phase 7. For such inputs, both sides are
@@ -507,6 +514,15 @@ function expectBothSidesRebuilt(before, after, atomicTags){
         // document leaves it to HTML to imply; that is the same element structure.
         expect(explicitEndTags(rebuiltAfter)).to.equal(explicitEndTags(readable(after, atomicTags)));
         expect(joinedKeys(rebuiltBefore, atomicTags)).to.equal(joinedKeys(before, atomicTags));
+        // Since 9A, also as a real HTML parser reads the output (required here, not at the top:
+        // dom.js requires this file).
+        // Not yet in a select: the parser ignores <ins> and <del> there (9B.1 marks options on
+        // their own start tags; remove this exclusion with it).
+        var dom = require('./dom');
+        var inSelect = /<select/i.test(before + after);
+        if (!inSelect && dom.modeledAsHtml(before) && dom.modeledAsHtml(after)){
+            expect(dom.domProblems(before, after, output), output).to.eql([]);
+        }
     } else {
         expect(keysWithoutUnpairedTags(rebuiltAfter, atomicTags))
             .to.equal(keysWithoutUnpairedTags(after, atomicTags));

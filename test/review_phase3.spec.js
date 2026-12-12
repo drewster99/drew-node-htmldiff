@@ -129,8 +129,10 @@ describe('Review fixes, Phase 3: comparison keys', function(){
             expect(key('<a href="u">A &#x26; B</a>')).to.equal(amp);
             expect(key('<a href="u">A &lt;b&gt;</a>')).to.equal(key('<a href="u">A &#60;b&#x3E;</a>'));
             expect(key('<a href="u">&quot;q&apos;</a>')).to.equal(key('<a href="u">"q\'</a>'));
-            expect(key('<a href="u">a&nbsp;b</a>')).to.equal(key('<a href="u">a b</a>'));
-            expect(key('<a href="u">a&#xA0;b</a>')).to.equal(key('<a href="u">a b</a>'));
+            expect(key('<a href="u">a&nbsp;b</a>')).to.equal(key('<a href="u">a\u00A0b</a>'));
+            expect(key('<a href="u">a&#xA0;b</a>')).to.equal(key('<a href="u">a\u00A0b</a>'));
+            // 9A.5: a non-breaking space is not a space.
+            expect(key('<a href="u">a&nbsp;b</a>')).not.to.equal(key('<a href="u">a b</a>'));
         });
 
         it('should not confuse escaped text with markup or with other text', function(){

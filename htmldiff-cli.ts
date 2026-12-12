@@ -90,8 +90,9 @@ Options:
 -p dataPrefix (optional):
   The data prefix to use for data attributes: letters, digits and hyphens.
   The operation index data attribute will be named
-  "data-$\{dataPrefix-}operation-index". If not used, the default attribute
-  name "data-operation-index" will be added on every <ins> and <del> tag.
+  "data-$\{dataPrefix-}operation-index", the prefix in lower case. If not used,
+  the default attribute name "data-operation-index" will be added on every
+  <ins> and <del> tag.
   The value of this attribute is an auto incremented counter.
 
 -t atomicTags (optional):

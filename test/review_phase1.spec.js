@@ -47,8 +47,9 @@ describe('Review fixes, Phase 1: caller options', function(){
 
     describe('1.2 dataPrefix is validated', function(){
         it('should accept letters, digits and hyphens', function(){
+            // 9A.8: written in ASCII lower case, as HTML reads attribute names.
             expect(diff('a', 'a b', null, 'my-Prefix2')).to.equal(
-                'a<ins data-my-Prefix2-operation-index="1"> b</ins>');
+                'a<ins data-my-prefix2-operation-index="1"> b</ins>');
         });
 
         it('should treat null, undefined and the empty string as no prefix', function(){

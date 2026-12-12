@@ -36,8 +36,10 @@ describe('Diff', function(){
         expect(cut('Hello&nbsp;world', 'Hello&#160;world')).to.equal('Hello&#160;world');
       });
   
-      it('should consider non-breaking spaces and non-adjacent regular spaces as equal', function(){
-        expect(cut('Hello&nbsp;world', 'Hello world')).to.equal('Hello world');
+      // 9A.5: a non-breaking space keeps its width and stops a line break; it is not a space.
+      it('should consider non-breaking spaces and regular spaces as different', function(){
+        expect(cut('Hello&nbsp;world', 'Hello world')).to.equal(
+          'Hello<del data-operation-index="1">&nbsp;</del> world');
       });
     }); // describe('Whitespace differences')
   

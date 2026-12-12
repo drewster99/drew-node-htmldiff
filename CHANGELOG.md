@@ -18,8 +18,8 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
 - `before` or `after` that is not a string throws `TypeError` (0.9.4 returned `''` or `null`, or
   failed inside the tokenizer); `htmlToTokens` likewise for a non-string document.
 - An input start tag carrying `data-diff-node`, `data-diff-deleted-id` or the call's operation
-  index attribute throws `ReservedAttributeError` (exported, a `TypeError` subclass), also for
-  identical inputs.
+  index attribute (names compared in ASCII lower case, whatever the `dataPrefix` case) throws
+  `ReservedAttributeError` (exported, a `TypeError` subclass), also for identical inputs.
 - Links are compared by `href` presence and value plus their content (text with character
   references decoded and whitespace runs compared as one space, not trimmed; inner markup
   verbatim; comments ignored). An `iframe` is compared by `src`, `srcdoc` and content, an
@@ -30,8 +30,19 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
 - Character references are decoded as HTML decodes them (the `entities` package, the first
   runtime dependency): `&copy;` equals `©`.
 - Tag and attribute names fold ASCII case only.
+- Whitespace: only HTML whitespace collapses in keys; a non-breaking space (literal or
+  `&nbsp;`) and other Unicode spaces compare as themselves, so `A B` → `A&nbsp;B` is a marked
+  change. Inside `pre` and `listing` whitespace compares exactly and a change of whitespace
+  alone is marked.
+- Word boundaries come from decoded text: `abc&#65;d` is one word, `AT&T` and `AT&amp;T` both
+  split as `AT&`, `T`; a literal `&` that starts no reference is punctuation.
+- The operation index attribute is written with the `dataPrefix` in ASCII lower case
+  (`data-myprefix-operation-index` for `myPrefix`), as HTML reads it.
 - `htmlToTokens` includes a token with no text (`implied: true`) for each end tag HTML implies,
-  and marks a token the input ends inside `unterminated: true`.
+  marks a token the input ends inside `unterminated: true`, a raw text element the end of the
+  input closes `closedByEndOfInput: true`, and whitespace inside `pre`/`listing`
+  `preformatted: true`. The newline HTML drops after `<pre>`/`<listing>` is part of the start
+  tag's token.
 - A changed head is emitted once, as the new head with `data-diff-node="changed"`; deleted
   active elements (`style`, `script`, `link`, `meta`, `base`, and elements holding one) are
   emitted inside an inert `<template data-diff-node="del">`; `col`, `source`, `track`, `param`,
@@ -57,9 +68,16 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
   nesting, comments inside, raw text children, `<svg />`, unclosed start tags) are recognized.
 - The atomic tag list applies per call; `htmlToTokens` works before the first `diff` call.
 - Tokenizer: tags and attributes follow the HTML tokenizer states (quoted `>`, `=` at the start
-  of a name, unquoted values ending in `/`); an unclosed quote, a tag without `>` or an unclosed
-  raw text element runs to the end of the input as one unterminated token, emitted last and
-  never wrapped; literal `<` in text; HTML comment-end rules, an unterminated comment runs to
+  of a name, unquoted values ending in `/`); an unclosed quote or a tag without `>` runs to the
+  end of the input as one unterminated token, emitted last and never wrapped; an unclosed raw
+  text element (`<textarea>old` at the end) is closed by the end of the input and diffed like a
+  closed one, so its changes are marked; a deleted `plaintext` is shown as deleted text, an
+  inserted one in an `<ins>`; script content follows the HTML script data (escaped,
+  double-escaped) states; svg and MathML namespaces and their HTML integration points
+  (`foreignObject`, `desc`, `title`, MathML text integration points, HTML `annotation-xml`)
+  are tracked in every scan; a comment after a literal `<` or `&` or a reference without `;`
+  is kept, so removing it cannot turn text into markup (`<<!-- -->b>`); tag keys come from the
+  tag state machine (`<div/>` equals `<div>`; names with U+1680); literal `<` in text; HTML comment-end rules, an unterminated comment runs to
   the end and is removed; text joined around removed comments for comparison while the output
   keeps the comment's bytes; CDATA as one token in svg/math, a bogus comment elsewhere; linear
   time.
@@ -93,5 +111,6 @@ inputs now throw. Details and measurements: README, *Changes from node-htmldiff 
   `<script>` needs the global `entities` loaded first; AMD loads it by name.
 - Ships only `js/htmldiff.js`, `js/htmldiff.d.ts`, `htmldiff-cli.js`, `README.md`,
   `CHANGELOG.md`, `LICENSE` and `package.json`; `prepack` builds the CLI.
-- Typings declare `htmlToTokens`, the token type (`string`, `key`, `unterminated`, `implied`),
+- Typings declare `htmlToTokens`, the token type (`string`, `key`, `unterminated`, `implied`,
+  `closedByEndOfInput`, `preformatted`),
   `InvalidOptionError` and `ReservedAttributeError`, and list the correct default atomic tags.

@@ -61,8 +61,8 @@ version because some outputs differ and invalid options now throw.
 - **Per call.** The atomic tag list applies to that call only; in 0.9.4 it was module-global and
   leaked into later `htmlToTokens` calls.
 - **Raw text elements are always single tokens**, whatever the atomic list: `script`, `style`,
-  `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `noscript` and `plaintext` (outside
-  `svg`/`math`). Their content is text, so `<ins>` inside a `<title>` would be shown as literal
+  `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `noscript` and `plaintext` (in HTML
+  content: outside `svg`/`math` or inside their integration points). Their content is text, so `<ins>` inside a `<title>` would be shown as literal
   text and inside a `<script>` would change the script. A changed one is deleted and inserted
   whole. An atomic element's scan skips over raw text children (`<a><script>"</a>"</script></a>`
   is one link).
@@ -107,35 +107,71 @@ version because some outputs differ and invalid options now throw.
   tag (0.9.4 could put diff markup inside an attribute and turn inert attribute text into live
   markup); `=` at the start of an attribute name is part of the name; `<div data-url=/a/>` is not
   self-closing (the `/` belongs to the value).
-- **Constructs the input ends inside** (an unclosed attribute quote, a tag without `>`, a raw
-  text element without its end tag, `plaintext`, an unclosed bogus comment or CDATA section) run
-  to the end of the input, as in HTML, and are one token marked `unterminated`. Such a token is
-  never wrapped and is emitted last: anything written after it would be read as part of it (a
-  quote in a later marker would close its open value and turn the text after it into live
-  markup).
+- **Constructs the input ends inside** (an unclosed attribute quote, a tag without `>`,
+  `plaintext`, an unclosed bogus comment or CDATA section) run to the end of the input, as in
+  HTML, and are one token marked `unterminated`. Such a token is never wrapped and is emitted
+  last: anything written after it would be read as part of it (a quote in a later marker would
+  close its open value and turn the text after it into live markup).
+- **A raw text element the input ends inside** (`<textarea>old` at the end) is closed by the end
+  of the input and shown by the browser, so it is a whole element like a closed one (token
+  `closedByEndOfInput`): compared with the closed element of the same content, diffed, wrapped,
+  and written with its end tag. A deleted `plaintext` (which no end tag closes) is shown as its
+  text in a `<del>`; an inserted one is emitted in an `<ins>` that the end of the input closes. A
+  `script` that ends double-escaped (`<script><!--<script>…`), which `</script>` would not
+  close, stays `unterminated`.
+
+  ```html
+  <!-- <textarea>old → <textarea>new -->
+  <del data-operation-index="0"><textarea>old</textarea></del><ins data-operation-index="0"><textarea>new</textarea></ins>
+  ```
 - A `<` not followed by a letter, `/`, `!` or `?` is text (`a < b`), not the start of a tag.
 - **Comments** follow the HTML comment-end rules (`<!-->`, `<!--->`); an unterminated `<!--` runs
   to the end of the input and is removed, as the browser hides everything after it. Text on both
   sides of a removed comment is compared joined, so `a<!-- -->b` → `ab` is no change; the
   comment stays in the word's text in the output, so the output keeps the input's bytes
-  (`&<!--x-->copy;` is not turned into `&copy;`).
+  (`&<!--x-->copy;` is not turned into `&copy;`). A comment right after a literal `<` or `&` or
+  a character reference without `;` is kept too, so that removing it never turns text into
+  markup (`<<!-- -->b>` is the text `<b>`, not a bold element) or into another reference.
+- **Script content** is read with the HTML script data states: after `<!--` a `<script>` makes
+  the script "double escaped", where `</script>` does not end it
+  (`<script><!--<script></script>x--></script>` is one script).
+- **svg and MathML namespaces** are tracked in every scan, with the HTML integration points
+  (`foreignObject`, `desc` and `title` in svg; `mi`, `mo`, `mn`, `ms`, `mtext`, and
+  `annotation-xml` with an HTML encoding, in MathML): a `textarea` in a `foreignObject` is raw
+  text, a `style` in svg holds markup, a `<p>` in a `foreignObject` has optional end tags. HTML's
+  breakout start tags (a `<p>` directly in svg ends the svg) are not modeled.
 - **CDATA**: in `svg` and `math` content, `<![CDATA[ a > b ]]>` is one token, compared by its
   text. Elsewhere HTML reads `<![CDATA[` as a bogus comment ending at the first `>`, and so does
   the tokenizer.
 - **ASCII case folding**: tag and attribute names compare ignoring ASCII case only, as in HTML
   (`<X-Å>` and `<x-å>` are different elements).
 - **Character references** are decoded as HTML decodes them, with the full named-reference table
-  and the numeric remapping (`&copy;` equals `©`; `&#128;` is `€`), using `entities`.
+  and the numeric remapping (`&copy;` equals `©`; `&#128;` is `€`), using `entities`. Word
+  boundaries come from the decoded text: a reference counts as the character it shows, so
+  `abc&#65;d` is one word like `abcAd`, `AT&amp;T` splits like `AT&T` (`AT&`, `T`), and
+  `&nbsp;` is whitespace. A literal `&` that starts no reference is punctuation.
 - **Unicode words**: iteration is by code point (emoji are no longer split into invalid UTF-16
   halves), and word characters are letters, digits and combining marks of every script plus
   `_`, `#` and `@`, so `naïve` or `Ångström` is one word, not several.
+- **Whitespace**: runs of HTML whitespace (space, tab, newline, form feed, carriage return)
+  compare as one space. A non-breaking space (literal or `&nbsp;`) and other Unicode spaces do
+  not collapse in a browser, so they compare as themselves: `A B` → `A&nbsp;B` is a change.
+  Inside `pre` and `listing` whitespace compares exactly (a CR LF is the LF HTML makes of it),
+  and the one newline HTML drops right after `<pre>` or `<listing>` stays with the start tag, so
+  `<pre>a</pre>` equals `<pre>\na</pre>` and a wrapper never makes that newline visible.
 - Tokenizing is linear in the input size (see the measurements below).
 
 ### Rendering
 
 - **Whitespace-only additions are kept.** 0.9.4 dropped a whitespace-only change from the output,
   losing text of the new document (`<pre>x</pre>` → `<pre>x </pre>` gave `<pre>x</pre>`). The new
-  document's whitespace is now always emitted; no marker is drawn around it.
+  document's whitespace is now always emitted. A change of collapsible whitespace alone gets no
+  marker; whitespace that shows (inside `pre` or `listing`, a non-breaking space) is marked:
+
+  ```html
+  <!-- <pre>A  B</pre> → <pre>A B</pre> -->
+  <pre>A<del data-operation-index="1">  </del><ins data-operation-index="1"> </ins>B</pre>
+  ```
 - **Void elements** (`<br>`, `<img>` without `/`, …) are recognized by name, so an inserted `<br>`
   is marked. Tag pairing parses the name case-insensitively (`<P>…</p>`, `<p\nclass=x>`).
 - **Balanced change regions.** 0.9.4 emitted old and new tags interleaved when a tag was replaced
@@ -194,7 +230,8 @@ version because some outputs differ and invalid options now throw.
   ```
 - **No duplicate ids.** In an element emitted as deleted, `id` is renamed `data-diff-deleted-id`.
 - **Reserved attributes.** `data-diff-node`, `data-diff-deleted-id` and the call's operation
-  index attribute (`data-operation-index`, or `data-<prefix>-operation-index`) are the diff's
+  index attribute (`data-operation-index`, or `data-<prefix>-operation-index` with the prefix in
+  ASCII lower case, as HTML reads attribute names) are the diff's
   own markup: an input start tag carrying one makes `diff` throw a `ReservedAttributeError` (a
   `TypeError`), even when the inputs are identical. Text, comments, script source and
   unterminated tags may contain the names.
@@ -272,11 +309,12 @@ version because some outputs differ and invalid options now throw.
   `data`, an iframe's `srcdoc`, and atomic elements other than links (`svg`, `math`, `video`,
   `script`, …), which are compared by their content.
 - **Comments are removed** from the output, except a comment inside a word (`a<!-- -->b`), which
-  stays in the word's text so that the output keeps the input's bytes, and a comment inside an
-  atomic element, which stays in that element. Identical inputs are returned unchanged,
+  stays in the word's text so that the output keeps the input's bytes, a comment right after a
+  literal `<` or `&` or a reference without `;` (see Tokenizer), and a comment inside an atomic
+  element, which stays in that element. Identical inputs are returned unchanged,
   comments included.
-- **Unchanged tokens are emitted in the new document's spelling**, and whitespace that only the old
-  document has is not shown.
+- **Unchanged tokens are emitted in the new document's spelling**, and collapsible whitespace that
+  only the old document has is not shown.
 - **The output is not sanitized.** It contains the markup of both inputs, including inserted
   scripts, event handler attributes and links (deleted active elements are inert, see above). If either input is untrusted, sanitize the output
   before rendering it.
@@ -342,7 +380,7 @@ and so does an empty string for `className` and `dataPrefix`:
   `<ins>` and `<del>` tag. It is HTML-escaped.
 - `dataPrefix` (string) The data prefix to use for data attributes: letters, digits and
   hyphens. The so called *operation index data attribute* will be named
-  `data-${dataPrefix-}operation-index`. If not used, the default attribute name
+  `data-${dataPrefix-}operation-index`, with the prefix in ASCII lower case. If not used, the default attribute name
   `data-operation-index` will be added on every inserted `<ins>` and `<del>` tag. The value of
   this attribute is an auto incremented counter.
 - `atomicTags` (string) Comma separated list of tag names. The list has to be in the form 
@@ -385,16 +423,23 @@ when `html` is not a string). Each token is an object:
 
 - `string`: the token's source text. The strings of all tokens, joined, give the document back,
   except comments between tokens, which are not in any token. A comment inside a word
-  (`a<!--x-->b`) stays in that word's `string`; a comment inside an atomic element stays in its
-  `string`.
+  (`a<!--x-->b`) stays in that word's `string`, as does a comment right after a literal `<` or
+  `&` or a reference without `;`; a comment inside an atomic element stays in its `string`.
 - `key`: the value tokens are compared by; tokens with equal keys are the same. For text,
-  character references are decoded (`&copy;` and `©` have the same key) and comments inside a
-  word are left out (`a<!--x-->b` has the key `ab`). Tags and whole elements have the keys
-  described above: a link's `href` and content, an image's `src`, an atomic element's content.
+  character references are decoded (`&copy;` and `©` have the same key), comments are left out
+  (`a<!--x-->b` has the key `ab`) and runs of HTML whitespace are one space (a non-breaking
+  space stays itself; inside `pre` and `listing` whitespace is kept as written). Tags and whole
+  elements have the keys described above: a link's `href` and content, an image's `src`, an
+  atomic element's content; any other tag its name.
 - `unterminated: true` (only when true): the input ends inside this token (an unclosed attribute
-  quote, a tag without `>`, a raw text element without its end tag, `plaintext`, an unclosed
-  bogus comment or CDATA section). It runs to the end of the input and is the last token;
-  `diff` never wraps it.
+  quote, a tag without `>`, `plaintext`, a `script` that ends double-escaped, an unclosed bogus
+  comment or CDATA section). It runs to the end of the input and is the last token (or follows
+  a `closedByEndOfInput` token whose end tag the input ends inside); `diff` never wraps it.
+- `closedByEndOfInput: true` (only when true): a raw text element the input ends inside
+  (`<textarea>old`). Its `string` is the input's; its `key` is that of the closed element, and
+  `diff` writes the end tag after it.
+- `preformatted: true` (only when true): a whitespace token inside `pre` or `listing`, keyed by
+  its exact text.
 - `implied: true` (only when true): an end tag HTML implies where the document leaves it out (an
   `li` ended by the next `li` or by `</ul>`). Its `string` is `''` and its `key` is that of the
   written end tag (`</li>`).

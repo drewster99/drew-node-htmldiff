@@ -452,10 +452,327 @@
     var PLAINTEXT_TAG_NAME = 'plaintext';
 
     /**
-     * The elements whose content is foreign (SVG, MathML) content, where a CDATA section is
-     * read as one and raw text elements do not exist.
+     * The namespaces an element can be in. Raw text elements, CDATA sections, self-closing tags
+     * and optional end tags all depend on it: `<style>` holds text in HTML and markup in svg,
+     * `<![CDATA[` is a CDATA section only in svg and math.
      */
-    var FOREIGN_TAG_NAMES = new Set(['svg', 'math']);
+    var Namespace = {
+        html: 'html',
+        svg: 'svg',
+        mathml: 'math'
+    };
+
+    /**
+     * The svg elements whose content is HTML content (HTML integration points).
+     */
+    var SVG_HTML_INTEGRATION_POINT_NAMES = new Set(['foreignobject', 'desc', 'title']);
+
+    /**
+     * The MathML elements whose content is HTML content (MathML text integration points), except
+     * for the start tags in MATHML_TEXT_INTEGRATION_POINT_MATHML_CHILDREN.
+     */
+    var MATHML_TEXT_INTEGRATION_POINT_NAMES = new Set(['mi', 'mo', 'mn', 'ms', 'mtext']);
+
+    /**
+     * The start tags that stay MathML inside a MathML text integration point.
+     */
+    var MATHML_TEXT_INTEGRATION_POINT_MATHML_CHILDREN = new Set(['mglyph', 'malignmark']);
+
+    /**
+     * The MathML element that is an HTML integration point when its encoding attribute is one of
+     * ANNOTATION_XML_HTML_ENCODINGS, and in which `<svg>` starts svg content.
+     */
+    var ANNOTATION_XML_TAG_NAME = 'annotation-xml';
+    var ANNOTATION_XML_HTML_ENCODINGS = new Set(['text/html', 'application/xhtml+xml']);
+
+    /**
+     * The namespace of an element whose start tag appears inside `parent`, as the HTML parser
+     * decides it (tree construction, "insert a foreign element" and the dispatcher): in HTML
+     * content only `<svg>` and `<math>` start foreign elements; in foreign content an element
+     * takes its parent's namespace, except `<svg>` in an annotation-xml. HTML's breakout start
+     * tags (a `<p>` inside svg ends the svg) are not modeled.
+     *
+     * @param {Object|null} parent The element the start tag is in, {name, namespace, holdsHTML},
+     *    or null at the top.
+     * @param {string} name The lower-case tag name.
+     *
+     * @return {string} A Namespace.
+     */
+    function namespaceOfStartTag(parent, name){
+        if (!parent || parent.holdsHTML){
+            if (name === 'svg'){
+                return Namespace.svg;
+            }
+            if (name === 'math'){
+                return Namespace.mathml;
+            }
+            if (parent && parent.namespace === Namespace.mathml &&
+                    MATHML_TEXT_INTEGRATION_POINT_NAMES.has(parent.name) &&
+                    MATHML_TEXT_INTEGRATION_POINT_MATHML_CHILDREN.has(name)){
+                return Namespace.mathml;
+            }
+            return Namespace.html;
+        }
+        if (name === 'svg' && parent.namespace === Namespace.mathml &&
+                parent.name === ANNOTATION_XML_TAG_NAME){
+            return Namespace.svg;
+        }
+        return parent.namespace;
+    }
+
+    /**
+     * Checks whether an element's content is HTML content: every HTML element, and the HTML and
+     * MathML text integration points of svg and MathML.
+     *
+     * @param {string} namespace The element's Namespace.
+     * @param {string} name The lower-case tag name.
+     * @param {string} html The text holding the start tag (for annotation-xml's encoding).
+     * @param {number} start The index of the start tag's '<'.
+     *
+     * @return {boolean} True if the element's children are read as HTML.
+     */
+    function elementHoldsHTML(namespace, name, html, start){
+        if (namespace === Namespace.html){
+            return true;
+        }
+        if (namespace === Namespace.svg){
+            return SVG_HTML_INTEGRATION_POINT_NAMES.has(name);
+        }
+        if (MATHML_TEXT_INTEGRATION_POINT_NAMES.has(name)){
+            return true;
+        }
+        if (name !== ANNOTATION_XML_TAG_NAME){
+            return false;
+        }
+        var attributes = [];
+        scanTag(html, start, attributes);
+        for (var i = 0; i < attributes.length; i++){
+            var attribute = attributes[i];
+            if (asciiLowerCase(html.slice(attribute.nameStart, attribute.nameEnd)) === 'encoding'){
+                var value = attribute.valueStart === -1 ? '' :
+                    html.slice(attribute.valueStart, attribute.valueEnd);
+                return ANNOTATION_XML_HTML_ENCODINGS.has(
+                    asciiLowerCase(entities.decodeHTMLAttribute(value)));
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The svg and MathML elements open at a point of a document, as the scans of markup see
+     * them: enough to tell foreign content (where CDATA sections exist, raw text elements do not
+     * and '/' completes an element) from HTML content, including HTML content inside an
+     * integration point (a textarea in a foreignObject is raw text). HTML elements are not
+     * recorded; only an integration point's own end tag ends HTML content inside it.
+     *
+     * Every scan that reads markup (the tokenizer, the atomic element scan, the content keys and
+     * the reserved attribute check) tracks the namespaces with this, so they cannot disagree
+     * about what is text and what is markup.
+     *
+     * @param {Array.<Object>} [frames] The open foreign elements, outermost first, each {name,
+     *    namespace, holdsHTML}.
+     */
+    function NamespaceStack(frames){
+        this.frames = frames || [];
+    }
+
+    /**
+     * @return {NamespaceStack} An independent copy, for a scan that starts here.
+     */
+    NamespaceStack.prototype.copy = function(){
+        return new NamespaceStack(this.frames.slice());
+    };
+
+    /**
+     * @return {Object|null} The innermost open foreign element, or null.
+     */
+    NamespaceStack.prototype.top = function(){
+        return this.frames.length ? this.frames[this.frames.length - 1] : null;
+    };
+
+    /**
+     * @return {boolean} True if markup read here is in foreign content.
+     */
+    NamespaceStack.prototype.inForeignContent = function(){
+        var top = this.top();
+        return !!top && !top.holdsHTML;
+    };
+
+    /**
+     * @param {string} name The lower-case name of a start tag read here.
+     *
+     * @return {string} The Namespace of the element it starts.
+     */
+    NamespaceStack.prototype.namespaceOf = function(name){
+        return namespaceOfStartTag(this.top(), name);
+    };
+
+    /**
+     * Records a start tag. A foreign element that is not self-closing is opened; HTML elements
+     * are not recorded.
+     *
+     * @param {Object} tag The start tag, from scanTag or parseStartTag ({name, selfClosing}).
+     * @param {string} html The text holding it.
+     * @param {number} start The index of its '<'.
+     */
+    NamespaceStack.prototype.startTag = function(tag, html, start){
+        var namespace = this.namespaceOf(tag.name);
+        if (namespace === Namespace.html || tag.selfClosing){
+            return;
+        }
+        this.frames.push({name: tag.name, namespace: namespace,
+            holdsHTML: elementHoldsHTML(namespace, tag.name, html, start)});
+    };
+
+    /**
+     * Records an end tag. In foreign content it closes the innermost open foreign element of its
+     * name, looking no further than an integration point (the HTML parser's foreign end tag
+     * rule); in HTML content inside an integration point only that element's end tag counts.
+     *
+     * @param {string} name The lower-case tag name.
+     */
+    NamespaceStack.prototype.endTag = function(name){
+        var frames = this.frames;
+        var top = this.top();
+        if (!top){
+            return;
+        }
+        if (top.holdsHTML){
+            if (top.name === name){
+                frames.pop();
+            }
+            return;
+        }
+        for (var index = frames.length - 1; index >= 0; index--){
+            if (frames[index].name === name){
+                frames.length = index;
+                return;
+            }
+            if (frames[index].holdsHTML){
+                return;
+            }
+        }
+    };
+
+    /**
+     * The length of the longest named character reference name (`CounterClockwiseContourIntegral`)
+     * with a margin, so that the search for a reference's end stays bounded.
+     */
+    var LONGEST_NAMED_REFERENCE_NAME = 32;
+
+    function isASCIIDigit(char){
+        return char >= '0' && char <= '9';
+    }
+
+    function isASCIIHexDigit(char){
+        return isASCIIDigit(char) || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F');
+    }
+
+    function isASCIIAlphanumeric(char){
+        return isASCIILetter(char) || isASCIIDigit(char);
+    }
+
+    /**
+     * Finds the character reference that starts at an '&' in text, by the HTML tokenizer's rules:
+     * a numeric reference is '&#' and decimal digits, or '&#x' and hex digits, with an optional
+     * ';'; a named reference is the longest name in HTML's table that the text starts with,
+     * with or without ';' (in text, legacy names such as `&not` count without one, so
+     * `&notit;` is `&not` and `it;`). The table is the `entities` package's: a prefix of the
+     * text is a name when decoding it does not just append its last character to the decoding
+     * of the shorter prefix.
+     *
+     * @param {string} html The document.
+     * @param {number} index The index of the '&'.
+     *
+     * @return {number} The reference's length, or 0 if the '&' is a literal ampersand.
+     */
+    function characterReferenceLength(html, index){
+        var next = html.charAt(index + 1);
+        if (next === '#'){
+            var position = index + 2;
+            var isHex = html[position] === 'x' || html[position] === 'X';
+            if (isHex){
+                position++;
+            }
+            var digitsStart = position;
+            while (position < html.length &&
+                    (isHex ? isASCIIHexDigit(html[position]) : isASCIIDigit(html[position]))){
+                position++;
+            }
+            if (position === digitsStart){
+                return 0;
+            }
+            return position + (html[position] === ';' ? 1 : 0) - index;
+        }
+        if (!isASCIIAlphanumeric(next)){
+            return 0;
+        }
+        var limit = Math.min(html.length, index + 1 + LONGEST_NAMED_REFERENCE_NAME);
+        var nameEnd = index + 1;
+        while (nameEnd < limit && isASCIIAlphanumeric(html[nameEnd])){
+            nameEnd++;
+        }
+        var candidateEnd = html[nameEnd] === ';' ? nameEnd + 1 : nameEnd;
+        var longest = 0;
+        var previous = '&';
+        for (var end = index + 2; end <= candidateEnd; end++){
+            var decoded = entities.decodeHTML(html.slice(index, end));
+            if (decoded !== previous + html[end - 1]){
+                longest = end - index;
+            }
+            previous = decoded;
+        }
+        return longest;
+    }
+
+    /**
+     * The kinds of text unit the tokenizer reads, by the character a unit shows.
+     */
+    var TextUnitKind = {
+        whitespace: 'whitespace',
+        word: 'word',
+        other: 'other'
+    };
+
+    /**
+     * Reads one unit of text: a character reference, or one character (a code point). Word
+     * boundaries come from what a unit shows, not how it is written, so `abc&#65;d` is one word
+     * like `abcAd`, and `AT&amp;T` splits like `AT&T`.
+     *
+     * A unit "joins" when the text after it could change what it is: a literal '<' (followed
+     * by a letter, '/', '!' or '?' it starts markup), a literal '&' (followed by a name it
+     * starts a reference) and a reference without ';' (`&not` followed by `in;` is `&notin;`).
+     * A comment after such a unit is never removed (see tokenize).
+     *
+     * @param {string} html The document.
+     * @param {number} index The index of the unit's first character; not markup.
+     *
+     * @return {Object} {length, kind, joins}: kind a TextUnitKind.
+     */
+    function readTextUnit(html, index){
+        var length;
+        var shown;
+        var joins;
+        if (html[index] === '&'){
+            length = characterReferenceLength(html, index);
+            if (length){
+                shown = entities.decodeHTML(html.substr(index, length));
+                joins = html[index + length - 1] !== ';';
+            } else {
+                length = 1;
+                shown = '&';
+                joins = true;
+            }
+        } else {
+            length = html.codePointAt(index) > 0xFFFF ? 2 : 1;
+            shown = html.substr(index, length);
+            joins = shown === '<';
+        }
+        var first = String.fromCodePoint(shown.codePointAt(0));
+        var kind = WHITESPACE.test(first) ? TextUnitKind.whitespace :
+            WORD_CHARACTER.test(first) ? TextUnitKind.word : TextUnitKind.other;
+        return {length: length, kind: kind, joins: joins};
+    }
 
     /**
      * The characters of a word. Letters, digits and combining marks of every script count, so
@@ -467,6 +784,20 @@
      * Whitespace in text, which becomes its own token. Wider than isHTMLWhitespace, as before.
      */
     var WHITESPACE = /^\s+$/;
+
+    /**
+     * Checks whether a key is the key of a whitespace token: ' ' for collapsible whitespace,
+     * the exact text for whitespace inside pre (see createPreformattedWhitespaceToken), or a
+     * non-breaking or other Unicode space. Such a key never starts or anchors a match: a match
+     * made of whitespace alone aligns nothing.
+     *
+     * @param {string} key A token key.
+     *
+     * @return {boolean} True for a whitespace key.
+     */
+    function isWhitespaceKey(key){
+        return key === ' ' || WHITESPACE.test(key);
+    }
 
     /**
      * The error thrown for an invalid option (className, dataPrefix or atomicTags). A TypeError,
@@ -704,7 +1035,9 @@
      * none of these can disagree about which tags belong together.
      *
      * - A start tag is complete (needs no end tag) if it is a void element, or self-closing in
-     *   svg or math content or of svg or math themselves. HTML ignores the '/' of any other
+     *   svg or math content or of svg or math themselves. Inside an integration point (an svg
+     *   foreignObject, desc or title; a MathML text integration point or HTML annotation-xml) the
+     *   content is HTML again (see elementHoldsHTML). HTML ignores the '/' of any other
      *   start tag: `<div/>` needs `</div>`, and treating it as complete crossed tags.
      * - In HTML content a start tag ends the open element it implies the end of (an li before
      *   another li, a p before a div, a td before the next td; see CLOSED_BY_START_TAGS), with
@@ -734,22 +1067,26 @@
         var partners = [];
         var roles = [];
         var impliedEnds = [];
-        // Open elements: {name, position, foreign, reach}. reach is the lowest stack index at
-        // which a start tag arriving while this element is on top may find an element to end:
-        // a start tag ends an element only through the elements above it, and only if each of
-        // them may end with its parent.
+        // Open elements: {name, position, foreign, namespace, holdsHTML, reach}. foreign: in svg
+        // or MathML; holdsHTML: its content is HTML content (an HTML element or an integration
+        // point, see elementHoldsHTML). reach is the lowest stack index at which a start tag
+        // arriving while this element is on top may find an element to end: a start tag ends an
+        // element only through the elements above it, and only if each of them may end with its
+        // parent.
         var open = [];
         // For each name, the stack indexes of the open elements of that name, ascending.
         var openIndexesByName = new Map();
 
-        function push(name, position, foreign){
+        function push(name, position, namespace, holdsHTML){
             var parent = open.length ? open[open.length - 1] : null;
             var index = open.length;
             var reach = index;
+            var foreign = namespace !== Namespace.html;
             if (!foreign && mayEndWithParent(name, parent ? parent.name : null)){
                 reach = parent ? parent.reach : 0;
             }
-            open.push({name: name, position: position, foreign: foreign, reach: reach});
+            open.push({name: name, position: position, foreign: foreign, namespace: namespace,
+                holdsHTML: holdsHTML, reach: reach});
             if (!openIndexesByName.has(name)){
                 openIndexesByName.set(name, []);
             }
@@ -798,7 +1135,7 @@
         // Ends the elements a start tag implies the end of (see CLOSED_BY_START_TAGS).
         function startTagEnds(name, position){
             var top = open.length ? open[open.length - 1] : null;
-            if (!top || top.foreign){
+            if (!top || !top.holdsHTML){
                 return;
             }
             var target = -1;
@@ -826,20 +1163,25 @@
             partners.push(-1);
             roles.push(null);
             var token = tokens[index];
+            // A raw text element the input ends inside is a whole element (see
+            // createClosedByEndOfInputToken), even when its string is a start tag alone.
             var tag = token.implied ? {isEndTag: true, name: token.key.slice(2, -1)} :
-                readTag(token.string);
+                token.closedByEndOfInput ? null : readTag(token.string);
             if (!tag){
                 continue;
             }
-            var inForeignContent = open.length > 0 && open[open.length - 1].foreign;
             if (!tag.isEndTag){
                 startTagEnds(tag.name, index);
-                var foreign = inForeignContent || FOREIGN_TAG_NAMES.has(tag.name);
-                if (VOID_ELEMENT_NAMES.has(tag.name) || (tag.selfClosing && foreign)){
+                var namespace = namespaceOfStartTag(open.length ? open[open.length - 1] : null,
+                    tag.name);
+                if (VOID_ELEMENT_NAMES.has(tag.name) ||
+                        (tag.selfClosing && namespace !== Namespace.html)){
                     roles[index] = TagRole.complete;
                 } else {
                     roles[index] = TagRole.start;
-                    push(tag.name, index, foreign);
+                    var leading = token.string.length - token.string.trimStart().length;
+                    push(tag.name, index, namespace,
+                        elementHoldsHTML(namespace, tag.name, token.string, leading));
                 }
                 continue;
             }
@@ -909,14 +1251,71 @@
      * comparisons and the string is used to recompose the document after the diff is complete.
      *
      * @param {string} currentWord The section of the document to create a token for.
+     * @param {Object} [context] For a whole element, where it starts: {namespaces, preformatted}
+     *    (see getKeyForToken).
      *
      * @return {Object} A token object with a string and key property.
      */
-    function createToken(currentWord){
+    function createToken(currentWord, context){
         return {
             string: currentWord,
-            key: getKeyForToken(currentWord)
+            key: getKeyForToken(currentWord, context)
         };
+    }
+
+    /**
+     * Creates the token of a whitespace run inside pre or listing, where whitespace shows as
+     * written: its key is its exact text (references decoded, comments left out, a CR LF pair
+     * or a lone CR read as the LF HTML makes of it), so that a changed indentation or a removed
+     * blank line is a change, and it is marked preformatted, so that rendering marks a change
+     * of whitespace alone (see renderChange).
+     *
+     * @param {string} string The whitespace run.
+     *
+     * @return {Object} A token with string, key and preformatted: true.
+     */
+    function createPreformattedWhitespaceToken(string){
+        return {
+            string: string,
+            key: textWithoutComments(string).replace(/\r\n?/g, '\n'),
+            preformatted: true
+        };
+    }
+
+    /**
+     * Creates the token of a raw text element the input ends inside (`<textarea>old` at the end
+     * of the input). The browser closes such an element at the end of the input and shows it,
+     * so it is a whole element like a closed one: keyed as if its end tag were written, and
+     * rendered with its end tag written out (see renderedString), so that it can be diffed,
+     * wrapped and followed by the rest of the diff. Its content cannot contain the end tag
+     * (that would have closed it), so the written end tag closes it.
+     *
+     * @param {string} string The element: its start tag and content, up to the end of the input
+     *    or to an end tag the input ends inside (which becomes an unterminated token).
+     * @param {string} name The lower-case element name.
+     * @param {Object} context Where it starts, see createToken.
+     *
+     * @return {Object} A token with string, key and closedByEndOfInput: true.
+     */
+    function createClosedByEndOfInputToken(string, name, context){
+        return {
+            string: string,
+            key: getKeyForToken(string + '</' + name + '>', context),
+            closedByEndOfInput: true
+        };
+    }
+
+    /**
+     * The text a token is rendered as: its string, with the end tag written out for a raw text
+     * element the input ends inside (see createClosedByEndOfInputToken).
+     *
+     * @param {Object} token The token.
+     *
+     * @return {string} The text to emit.
+     */
+    function renderedString(token){
+        return token.closedByEndOfInput ?
+            token.string + '</' + leadingStartTagName(token.string) + '>' : token.string;
     }
 
     /**
@@ -996,43 +1395,164 @@
      */
     function createElementReader(html, finder){
         var atomicElementEnds = Object.create(null);
-        var rawTextUnclosedFrom = Object.create(null);
+        // For each raw text element name (not script), the earliest content start a scan found
+        // no end tag from, and what it found; any later start finds the same.
+        var rawTextUnclosed = Object.create(null);
+        var scriptEnds = Object.create(null);
 
         /**
-         * Finds the end tag of a raw text element: the first '</name' (ASCII case-insensitive)
-         * followed by whitespace, '/' or '>', as HTML's "appropriate end tag"; the end tag then
-         * ends where scanTag ends it, attributes and all.
+         * Checks for an end tag of `name` at `start`: '</name' (ASCII case-insensitive) followed
+         * by whitespace, '/' or '>', HTML's "appropriate end tag" for a raw text element.
+         *
+         * @param {string} name The lower-case tag name.
+         * @param {number} start The index of a '<'.
+         *
+         * @return {boolean} True if such an end tag begins there.
+         */
+        function isAppropriateEndTagAt(name, start){
+            if (html[start + 1] !== '/'){
+                return false;
+            }
+            var nameEnd = start + 2 + name.length;
+            var after = html.charAt(nameEnd);
+            return asciiLowerCase(html.slice(start + 2, nameEnd)) === name &&
+                (isHTMLWhitespace(after) || after === '/' || after === '>');
+        }
+
+        /**
+         * The result for an end tag of a raw text element found at `endTagStart`: complete, or,
+         * when the input ends inside it, an element whose content ends there (HTML drops a tag
+         * the input ends inside, so the element holds only the text before it).
+         */
+        function endTagResult(endTagStart){
+            var endTag = scanTag(html, endTagStart, null);
+            return endTag.complete ?
+                {complete: true, endTagStart: endTagStart, end: endTag.end, closable: true} :
+                {complete: false, endTagStart: endTagStart, end: html.length, closable: true};
+        }
+
+        /**
+         * Finds the end tag of a raw text element. For script, see endOfScriptElement; for the
+         * others it is the first appropriate end tag (see isAppropriateEndTagAt), which ends
+         * where scanTag ends it, attributes and all.
          *
          * @param {string} name The lower-case tag name.
          * @param {number} contentStart The index after the start tag.
          *
-         * @return {Object|null} {endTagStart, end}, or null if the element is never closed
-         *    (then, as in HTML, its content runs to the end of the input).
+         * @return {Object} {complete, endTagStart, end, closable}. complete: the end tag was
+         *    found and ends before the end of the input; then the content is
+         *    [contentStart, endTagStart) and end is the index after the end tag. Otherwise, as in
+         *    HTML, the element runs to the end of the input: its content is
+         *    [contentStart, endTagStart), endTagStart being the start of an end tag the input
+         *    ends inside or the end of the input, and closable tells whether writing `</name>`
+         *    after that content closes the element (always, except for a script that ends in
+         *    the double-escaped state).
          */
         function endOfRawTextElement(name, contentStart){
-            if (rawTextUnclosedFrom[name] !== undefined && contentStart >= rawTextUnclosedFrom[name]){
-                return null;
+            if (name === 'script'){
+                return endOfScriptElement(contentStart);
+            }
+            var unclosed = rawTextUnclosed[name];
+            if (unclosed && contentStart >= unclosed.from){
+                return unclosed.result;
             }
             var position = contentStart;
-            while (true){
+            var result = null;
+            while (!result){
                 var endTagStart = finder.find('</', position);
                 if (endTagStart === -1){
-                    break;
+                    result = {complete: false, endTagStart: html.length, end: html.length,
+                        closable: true};
+                } else if (isAppropriateEndTagAt(name, endTagStart)){
+                    result = endTagResult(endTagStart);
+                } else {
+                    position = endTagStart + 2;
                 }
-                var nameEnd = endTagStart + 2 + name.length;
-                var after = html.charAt(nameEnd);
-                if (asciiLowerCase(html.slice(endTagStart + 2, nameEnd)) === name &&
-                        (isHTMLWhitespace(after) || after === '/' || after === '>')){
-                    var endTag = scanTag(html, endTagStart, null);
-                    if (!endTag.complete){
-                        break;
-                    }
-                    return {endTagStart: endTagStart, end: endTag.end};
-                }
-                position = endTagStart + 2;
             }
-            rawTextUnclosedFrom[name] = contentStart;
-            return null;
+            if (!result.complete){
+                rawTextUnclosed[name] = {from: contentStart, result: result};
+            }
+            return result;
+        }
+
+        /**
+         * Finds the end tag of a script by the HTML tokenizer's script data states: after
+         * `<!--` the script is "escaped", and there `<script` followed by whitespace, '/' or '>'
+         * makes it "double escaped", where `</script>` does not end it but returns to escaped;
+         * `-->` returns to plain script data. So in
+         * `<script><!--<script></script>x--></script>` the first `</script>` is script text.
+         * Reading the first `</script` as the end put diff markers inside the script.
+         *
+         * @param {number} contentStart The index after the start tag.
+         *
+         * @return {Object} As endOfRawTextElement.
+         */
+        function endOfScriptElement(contentStart){
+            if (contentStart in scriptEnds){
+                return scriptEnds[contentStart];
+            }
+            var ScriptState = {data: 0, escaped: 1, escapedDash: 2, escapedDashDash: 3,
+                doubleEscaped: 4, doubleEscapedDash: 5, doubleEscapedDashDash: 6};
+            var state = ScriptState.data;
+            var position = contentStart;
+            var result = null;
+            // Reads 'script' then whitespace, '/' or '>' at `start`; returns the index after
+            // the name if so, else -1.
+            function scriptNameAt(start){
+                var nameEnd = start + 6;
+                var after = html.charAt(nameEnd);
+                return asciiLowerCase(html.slice(start, nameEnd)) === 'script' &&
+                    (isHTMLWhitespace(after) || after === '/' || after === '>') ? nameEnd : -1;
+            }
+            while (!result && position < html.length){
+                var char = html[position];
+                var isDoubleEscaped = state >= ScriptState.doubleEscaped;
+                if (char === '<'){
+                    if (state === ScriptState.data && html.startsWith('<!--', position)){
+                        state = ScriptState.escapedDashDash;
+                        position += 4;
+                        continue;
+                    }
+                    if (!isDoubleEscaped && isAppropriateEndTagAt('script', position)){
+                        result = endTagResult(position);
+                        continue;
+                    }
+                    if (state !== ScriptState.data && !isDoubleEscaped &&
+                            scriptNameAt(position + 1) !== -1){
+                        state = ScriptState.doubleEscaped;
+                        position = scriptNameAt(position + 1);
+                        continue;
+                    }
+                    if (isDoubleEscaped && html[position + 1] === '/' &&
+                            scriptNameAt(position + 2) !== -1){
+                        state = ScriptState.escaped;
+                        position = scriptNameAt(position + 2);
+                        continue;
+                    }
+                    if (state !== ScriptState.data){
+                        state = isDoubleEscaped ? ScriptState.doubleEscaped : ScriptState.escaped;
+                    }
+                } else if (char === '-' && state !== ScriptState.data){
+                    if (state === ScriptState.escaped || state === ScriptState.doubleEscaped){
+                        state++;
+                    } else if (state === ScriptState.escapedDash ||
+                            state === ScriptState.doubleEscapedDash){
+                        state++;
+                    }
+                } else if (char === '>' && (state === ScriptState.escapedDashDash ||
+                        state === ScriptState.doubleEscapedDashDash)){
+                    state = ScriptState.data;
+                } else if (state !== ScriptState.data){
+                    state = isDoubleEscaped ? ScriptState.doubleEscaped : ScriptState.escaped;
+                }
+                position++;
+            }
+            if (!result){
+                result = {complete: false, endTagStart: html.length, end: html.length,
+                    closable: state < ScriptState.doubleEscaped};
+            }
+            scriptEnds[contentStart] = result;
+            return result;
         }
 
         /**
@@ -1040,34 +1560,39 @@
          * the same name are counted, and comments, CDATA sections, bogus comments, the insides
          * of tags and, in HTML content, raw text children are skipped, so '<svg>' in '<svg>',
          * '<!-- </a> -->', '<span title="</a>">' and '<script>"</a>"</script>' do not end the
-         * element early. In svg and math, children named like raw text elements (an svg
-         * <title> or <style>) hold markup, as in HTML's foreign content.
+         * element early. The namespaces are tracked (see NamespaceStack): in svg and math,
+         * children named like raw text elements (an svg <title> or <style>) hold markup, and
+         * inside an integration point (a foreignObject) they are raw text again.
          *
          * An element without an end tag is not atomic: its start tag becomes an ordinary token
          * and its content is tokenized as usual, instead of swallowing the rest of the document.
          * A construct inside it that the input ends inside (an unclosed comment, quote or raw
          * text child) leaves it without an end tag.
          *
-         * @param {string} name The lower-case tag name.
+         * @param {Object} startTag The element's start tag ({name, end, selfClosing}, from
+         *    scanTag or parseStartTag).
          * @param {number} start The index of the start tag.
-         * @param {number} startTagEnd The index after the start tag.
+         * @param {NamespaceStack|null} outerNamespaces The namespaces where the element starts,
+         *    or null for HTML content at the top; not changed.
          *
          * @return {Object|null} {endTagStart, end}: where the element's end tag starts and the
          *    index after it; null if it has none.
          */
-        function endOfAtomicElement(name, start, startTagEnd){
+        function endOfAtomicElement(startTag, start, outerNamespaces){
             if (start in atomicElementEnds){
                 return atomicElementEnds[start];
             }
-            var isForeign = FOREIGN_TAG_NAMES.has(name);
+            var name = startTag.name;
+            var namespaces = outerNamespaces ? outerNamespaces.copy() : new NamespaceStack();
+            namespaces.startTag(startTag, html, start);
             var openStarts = [start];
-            var position = startTagEnd;
+            var position = startTag.end;
             while (true){
                 var lessThan = html.indexOf('<', position);
                 if (lessThan === -1){
                     break;
                 }
-                var markup = readMarkupAt(html, lessThan, isForeign, finder);
+                var markup = readMarkupAt(html, lessThan, namespaces.inForeignContent(), finder);
                 if (!markup){
                     position = lessThan + 1;
                     continue;
@@ -1081,23 +1606,31 @@
                     continue;
                 }
                 if (tag.isEndTag){
+                    namespaces.endTag(tag.name);
                     if (tag.name === name){
                         atomicElementEnds[openStarts.pop()] = {endTagStart: lessThan, end: tag.end};
                         if (!openStarts.length){
                             return atomicElementEnds[start];
                         }
                     }
-                } else if (!isForeign && RAW_TEXT_TAG_NAMES.has(tag.name)){
+                    continue;
+                }
+                var inHTMLContent = !namespaces.inForeignContent();
+                if (inHTMLContent && RAW_TEXT_TAG_NAMES.has(tag.name)){
                     var rawText = endOfRawTextElement(tag.name, tag.end);
-                    if (!rawText){
+                    if (!rawText.complete){
                         break;
                     }
                     position = rawText.end;
-                } else if (!isForeign && tag.name === PLAINTEXT_TAG_NAME){
+                } else if (inHTMLContent && tag.name === PLAINTEXT_TAG_NAME){
                     break;
-                } else if (tag.name === name && !(tag.selfClosing && isForeign)){
+                } else {
                     // '/' completes an element only in svg and math; `<a/>` is a start tag.
-                    openStarts.push(lessThan);
+                    if (tag.name === name &&
+                            !(tag.selfClosing && namespaces.namespaceOf(name) !== Namespace.html)){
+                        openStarts.push(lessThan);
+                    }
+                    namespaces.startTag(tag, html, lessThan);
                 }
             }
             openStarts.forEach(function(openStart){
@@ -1116,6 +1649,23 @@
      * Tokenizes a string of HTML with an already parsed atomic tag list, so that diff parses
      * the caller's list once for both documents.
      *
+     * Text is read in units (see readTextUnit): a run of whitespace units is a whitespace token;
+     * word units make a word; any other unit ends the word it is in, except right after
+     * whitespace, where it starts one, as it always has. Comments are removed, except where
+     * removing one would change the text around it:
+     * - a comment inside a word stays in the word's string (joining the text would make
+     *   '&<!--x-->copy;' read as '&copy;'); its key leaves the comment out;
+     * - a comment right after a unit that joins (a literal '<' or '&', a reference without ';',
+     *   see readTextUnit) stays in that token's string: removing it turned the text
+     *   `<<!-- -->b>` into a b element;
+     * - a comment after a word's last character is removed when the word ends at whitespace,
+     *   markup or the end of the input, none of which can join with it.
+     *
+     * Whitespace inside pre and listing shows as written, so there a whitespace token is keyed by
+     * its exact text (see createPreformattedWhitespaceToken). The newline HTML drops right after
+     * a pre or listing start tag belongs to the start tag's token, so that it is always written
+     * right after the tag, where the browser drops it again.
+     *
      * @param {string} html The string to tokenize.
      * @param {Set.<string>} atomicTagNames The atomic tag names of the current call.
      *
@@ -1126,29 +1676,41 @@
         var tokens = [];
         var finder = createFinder(html);
         var elements = createElementReader(html, finder);
-        // The number of open svg and math elements that are not atomic tokens, to tell foreign
-        // content (where CDATA sections exist and raw text elements do not) from HTML content.
-        // It counts start and end tags; HTML's tree construction rules are not modeled.
-        var foreignDepth = 0;
+        var namespaces = new NamespaceStack();
+        // The number of open pre and listing elements in HTML content.
+        var preformattedDepth = 0;
 
-        // The text token being read: 'word', 'whitespace' or null, and where it starts; and the
-        // start of the comments that follow the word's last character, or -1. A comment inside
-        // a word does not split it: the word's string keeps the comment, so the output has the
-        // input's bytes (joining the text would make '&<!--x-->copy;' read as '&copy;'), and
-        // its key leaves the comment out. A comment after the word's last character is removed
-        // like any other comment.
+        // The text token being read: a TextUnitKind (word or whitespace) or null, and where it
+        // starts; the start of the comments that follow the word's last character, or -1; and
+        // whether the last unit read joins (see readTextUnit).
         var textKind = null;
         var textStart = 0;
         var trailingCommentStart = -1;
+        var lastUnitJoins = false;
+        // Where the last text token ends if its last unit joins and nothing has been read since
+        // but comments, else -1: a comment starting there is kept in that token.
+        var joiningTextEnd = -1;
 
         /**
-         * Adds a token. Tokens are built from slices of the document rather than by appending
-         * one character at a time, which was quadratic for long tags and comments.
+         * Creates a text token: in pre and listing a whitespace token keeps its whitespace.
          *
          * @param {string} string The token's text.
+         * @param {boolean} isWhitespace Whether it is a whitespace token.
+         *
+         * @return {Object} The token.
          */
-        function pushToken(string){
-            tokens.push(createToken(string));
+        function createTextToken(string, isWhitespace){
+            return isWhitespace && preformattedDepth > 0 ?
+                createPreformattedWhitespaceToken(string) : createToken(string);
+        }
+
+        /**
+         * The context of a whole element starting here, for its key (see getKeyForToken).
+         *
+         * @return {Object} {namespaces, preformatted}.
+         */
+        function elementContext(){
+            return {namespaces: namespaces.copy(), preformatted: preformattedDepth > 0};
         }
 
         /**
@@ -1158,8 +1720,10 @@
          */
         function endText(end){
             if (textKind !== null){
-                pushToken(html.slice(textStart, trailingCommentStart === -1 ? end :
-                    trailingCommentStart));
+                var tokenEnd = trailingCommentStart === -1 ? end : trailingCommentStart;
+                tokens.push(createTextToken(html.slice(textStart, tokenEnd),
+                    textKind === TextUnitKind.whitespace));
+                joiningTextEnd = lastUnitJoins && trailingCommentStart === -1 ? tokenEnd : -1;
             }
             textKind = null;
             trailingCommentStart = -1;
@@ -1168,7 +1732,7 @@
         /**
          * Starts reading a text token.
          *
-         * @param {string} kind 'word' or 'whitespace'.
+         * @param {string} kind TextUnitKind.word or TextUnitKind.whitespace.
          * @param {number} start The index of its first character.
          */
         function startText(kind, start){
@@ -1177,8 +1741,8 @@
         }
 
         /**
-         * Continues the word being read with the current character, so that a comment before
-         * it is inside the word.
+         * Continues the word being read with the current unit, so that a comment before it is
+         * inside the word.
          */
         function continueWord(){
             trailingCommentStart = -1;
@@ -1191,110 +1755,143 @@
                 index = markupEnd;
                 continue;
             }
-
-            var codePoint = html.codePointAt(index);
-            var width = codePoint > 0xFFFF ? 2 : 1;
-            var char = html.substr(index, width);
-            if (WHITESPACE.test(char)){
-                if (textKind !== 'whitespace'){
+            var unit = readTextUnit(html, index);
+            var unitEnd = index + unit.length;
+            var followsWhitespace = false;
+            if (unit.kind === TextUnitKind.whitespace){
+                if (textKind !== TextUnitKind.whitespace){
                     endText(index);
-                    startText('whitespace', index);
+                    startText(TextUnitKind.whitespace, index);
                 }
-            } else if (textKind === 'whitespace'){
+            } else if (textKind === TextUnitKind.whitespace){
                 // Whatever follows whitespace starts a word, as it always has.
                 endText(index);
-                startText('word', index);
-            } else if (WORD_CHARACTER.test(char)){
-                if (textKind === null){
-                    startText('word', index);
-                } else {
-                    continueWord();
-                }
-            } else if (char === '&'){
-                endText(index);
-                startText('word', index);
+                startText(TextUnitKind.word, index);
+                followsWhitespace = true;
+            } else if (textKind === null){
+                startText(TextUnitKind.word, index);
             } else {
-                if (textKind === null){
-                    startText('word', index);
-                } else {
-                    continueWord();
-                }
-                endText(index + width);
+                continueWord();
             }
-            index += width;
+            lastUnitJoins = unit.joins;
+            if (unit.kind === TextUnitKind.other && !followsWhitespace){
+                endText(unitEnd);
+            }
+            index = unitEnd;
         }
         endText(html.length);
         return withImpliedEndTokens(tokens);
 
         /**
          * Reads the markup that starts at a '<' (see readMarkupAt), pushing its token. Comments
-         * are removed: a comment inside a word stays in the word's string (see above), any other
-         * is dropped, including one that runs to the end of the input. A start tag of a raw text
-         * element takes its content and end tag, and one of an atomic element its whole element.
-         * A construct the input ends inside becomes one unterminated token to the end of the
-         * input.
+         * are removed or kept (see above), including one that runs to the end of the input,
+         * which is always removed. A start tag of a raw text element takes its content and end
+         * tag, and one of an atomic element its whole element. A construct the input ends
+         * inside becomes one unterminated token to the end of the input, except a raw text
+         * element, which the end of the input closes (see createClosedByEndOfInputToken).
          *
          * @param {number} start The index of the '<'.
          *
          * @return {number} The index after the markup, or -1 if it is text.
          */
         function readMarkup(start){
-            var markup = readMarkupAt(html, start, foreignDepth > 0, finder);
+            var markup = readMarkupAt(html, start, namespaces.inForeignContent(), finder);
             if (!markup){
                 return -1;
             }
             if (markup.kind === MarkupKind.comment){
-                if (textKind === 'word'){
+                if (textKind === TextUnitKind.word){
                     if (trailingCommentStart === -1){
                         trailingCommentStart = start;
                     }
-                } else {
-                    endText(start);
+                    return markup.end;
+                }
+                endText(start);
+                if (markup.complete && joiningTextEnd === start){
+                    var joining = tokens.pop();
+                    tokens.push(createTextToken(joining.string + html.slice(start, markup.end),
+                        !!joining.preformatted));
+                    joiningTextEnd = markup.end;
                 }
                 return markup.end;
             }
             endText(start);
+            joiningTextEnd = -1;
             if (!markup.complete){
                 tokens.push(createUnterminatedToken(html.slice(start)));
                 return html.length;
             }
             var tag = markup.tag;
             if (!tag){
-                pushToken(html.slice(start, markup.end));
+                tokens.push(createToken(html.slice(start, markup.end)));
                 return markup.end;
             }
             var name = tag.name;
+            var inHTMLContent = !namespaces.inForeignContent();
             if (tag.isEndTag){
-                if (FOREIGN_TAG_NAMES.has(name) && foreignDepth > 0){
-                    foreignDepth--;
+                namespaces.endTag(name);
+                if (inHTMLContent && PREFORMATTED_TAG_NAMES.has(name) && preformattedDepth > 0){
+                    preformattedDepth--;
                 }
-            } else if (foreignDepth === 0 && name === PLAINTEXT_TAG_NAME){
+                tokens.push(createToken(html.slice(start, tag.end)));
+                return tag.end;
+            }
+            if (inHTMLContent && name === PLAINTEXT_TAG_NAME){
                 tokens.push(createUnterminatedToken(html.slice(start)));
                 return html.length;
-            } else if (foreignDepth === 0 && RAW_TEXT_TAG_NAMES.has(name)){
+            }
+            if (inHTMLContent && RAW_TEXT_TAG_NAMES.has(name)){
                 var rawText = elements.endOfRawTextElement(name, tag.end);
-                if (!rawText){
+                if (rawText.complete){
+                    tokens.push(createToken(html.slice(start, rawText.end), elementContext()));
+                    return rawText.end;
+                }
+                if (!rawText.closable){
                     tokens.push(createUnterminatedToken(html.slice(start)));
                     return html.length;
                 }
-                pushToken(html.slice(start, rawText.end));
-                return rawText.end;
-            } else if (atomicTagNames.has(name) &&
-                    !(tag.selfClosing && (foreignDepth > 0 || FOREIGN_TAG_NAMES.has(name)))){
-                // HTML ignores the '/' of a start tag outside svg and math: `<a/>` starts a link
-                // that its `</a>` ends.
-                var element = elements.endOfAtomicElement(name, start, tag.end);
+                tokens.push(createClosedByEndOfInputToken(html.slice(start, rawText.endTagStart),
+                    name, elementContext()));
+                if (rawText.endTagStart < html.length){
+                    tokens.push(createUnterminatedToken(html.slice(rawText.endTagStart)));
+                }
+                return html.length;
+            }
+            // HTML ignores the '/' of a start tag outside svg and math: `<a/>` starts a link that
+            // its `</a>` ends.
+            var isComplete = tag.selfClosing && namespaces.namespaceOf(name) !== Namespace.html;
+            if (atomicTagNames.has(name) && !isComplete){
+                var element = elements.endOfAtomicElement(tag, start, namespaces);
                 if (element){
-                    pushToken(html.slice(start, element.end));
+                    tokens.push(createToken(html.slice(start, element.end), elementContext()));
                     return element.end;
                 }
             }
-            if (!tag.isEndTag && !tag.selfClosing && FOREIGN_TAG_NAMES.has(name)){
-                foreignDepth++;
+            namespaces.startTag(tag, html, start);
+            var end = tag.end;
+            if (inHTMLContent && PREFORMATTED_TAG_NAMES.has(name)){
+                preformattedDepth++;
+                end += leadingNewlineLength(html, end);
             }
-            pushToken(html.slice(start, tag.end));
-            return tag.end;
+            tokens.push(createToken(html.slice(start, end)));
+            return end;
         }
+    }
+
+    /**
+     * The length of the newline at `index`, which HTML drops when it directly follows a pre,
+     * listing or textarea start tag (a CR LF pair or a lone CR is one newline).
+     *
+     * @param {string} text The text.
+     * @param {number} index The index after the start tag.
+     *
+     * @return {number} 2 for CR LF, 1 for LF or CR, else 0.
+     */
+    function leadingNewlineLength(text, index){
+        if (text.startsWith('\r\n', index)){
+            return 2;
+        }
+        return text[index] === '\n' || text[index] === '\r' ? 1 : 0;
     }
 
     /**
@@ -1377,17 +1974,23 @@
      *
      * @param {string} token The token to inspect.
      * @param {Object} startTag The token's start tag from parseStartTag.
+     * @param {NamespaceStack|null} namespaces The namespaces where the token starts, or null for
+     *    HTML content at the top.
      *
      * @return {number} The index of the end tag's '<', or -1 if the token is not a whole element.
      */
-    function endTagStartOfWholeElement(token, startTag){
-        if (startTag.end >= token.length || startTag.name === PLAINTEXT_TAG_NAME){
+    function endTagStartOfWholeElement(token, startTag, namespaces){
+        var inHTMLContent = !namespaces || !namespaces.inForeignContent();
+        if (startTag.end >= token.length ||
+                (inHTMLContent && startTag.name === PLAINTEXT_TAG_NAME)){
             return -1;
         }
         var elements = createElementReader(token, createFinder(token));
-        var element = RAW_TEXT_TAG_NAMES.has(startTag.name) ?
-            elements.endOfRawTextElement(startTag.name, startTag.end) :
-            elements.endOfAtomicElement(startTag.name, 0, startTag.end);
+        if (inHTMLContent && RAW_TEXT_TAG_NAMES.has(startTag.name)){
+            var rawText = elements.endOfRawTextElement(startTag.name, startTag.end);
+            return rawText.complete && rawText.end === token.length ? rawText.endTagStart : -1;
+        }
+        var element = elements.endOfAtomicElement(startTag, 0, namespaces);
         return element && element.end === token.length ? element.endTagStart : -1;
     }
 
@@ -1427,8 +2030,20 @@
      * @return {string} The key.
      */
     function textKey(text){
+        return collapseWhitespace(textWithoutComments(text));
+    }
+
+    /**
+     * A text token's text in canonical spelling (see canonicalText), without the comments
+     * inside it, each piece between comments decoded on its own.
+     *
+     * @param {string} text The token's string.
+     *
+     * @return {string} The canonical text.
+     */
+    function textWithoutComments(text){
         if (!/[&<>]/.test(text)){
-            return collapseWhitespace(text);
+            return text;
         }
         var finder = createFinder(text);
         var pieces = [];
@@ -1441,18 +2056,21 @@
             commentStart = text.indexOf('<!--', position);
         }
         pieces.push(canonicalText(text.slice(position)));
-        return collapseWhitespace(pieces.join(''));
+        return pieces.join('');
     }
 
     /**
-     * Collapses each run of whitespace to one space, so that keys ignore how content is wrapped.
+     * Collapses each run of HTML whitespace (space, tab, line feed, form feed, carriage return)
+     * to one space, so that keys ignore how content is wrapped. Only these collapse when shown;
+     * a non-breaking space or another Unicode space keeps its width and stops line breaks, so
+     * it stays in the key: `A B` and `A&nbsp;B` are different text.
      *
      * @param {string} text The text to collapse.
      *
      * @return {string} The collapsed text.
      */
     function collapseWhitespace(text){
-        return text.replace(/\s+/g, ' ');
+        return text.replace(/[ \t\n\f\r]+/g, ' ');
     }
 
     /**
@@ -1462,10 +2080,14 @@
      * without losing the attributes.
      *
      * @param {string} token The token to create the key for.
+     * @param {Object} [context] For a whole element, where it starts: {namespaces (a
+     *    NamespaceStack), preformatted (inside pre or listing)}. Without it, HTML content at the
+     *    top. In svg an atomic element's `<style>` child holds markup, and inside pre a link's
+     *    whitespace counts.
      *
      * @return {string} The identifying key that should be used to match before and after tokens.
      */
-    function getKeyForToken(token){
+    function getKeyForToken(token, context){
         // A CDATA section is one token, compared like an atomic element.
         if (token.startsWith('<![CDATA[')){
             return collapseWhitespace(token);
@@ -1473,17 +2095,23 @@
 
         var startTag = parseStartTag(token);
         if (startTag){
-            var elementKey = keyForElement(token, startTag);
+            var elementKey = keyForElement(token, startTag, context || null);
             if (elementKey !== null){
                 return elementKey;
             }
         }
 
-        // If the token is any other markup, just grab the tag name.
-        if (token[0] === '<' && /[A-Za-z\/!?]/.test(token.charAt(1))){
-            var tagName = /^<([^\s>]+)[\s>]/.exec(token);
-            if (tagName){
-                return '<' + asciiLowerCase(tagName[1]) + '>';
+        // Any other tag is compared by its name, as the tag state machine reads it: a name with
+        // U+1680 in it, or `<div/>`, broke a separate regular expression.
+        if (startsTag(token, 0)){
+            var tag = scanTag(token, 0, null);
+            return (tag.isEndTag ? '</' : '<') + tag.name + '>';
+        }
+        // Other markup (doctype, bogus comments): by the word after '<!', '<?' or '</'.
+        if (token[0] === '<' && /[\/!?]/.test(token.charAt(1))){
+            var markupName = /^<([^\s>]+)[\s>]/.exec(token);
+            if (markupName){
+                return '<' + asciiLowerCase(markupName[1]) + '>';
             }
         }
 
@@ -1497,14 +2125,29 @@
      *
      * @param {string} token The token to create the key for.
      * @param {Object} startTag The token's start tag from parseStartTag.
+     * @param {Object|null} context Where the token starts, see getKeyForToken.
      *
      * @return {string|null} The key, or null if the token is a start tag compared by its tag
      *    name alone.
      */
-    function keyForElement(token, startTag){
-        var endTagStart = endTagStartOfWholeElement(token, startTag);
+    function keyForElement(token, startTag, context){
+        var outerNamespaces = context ? context.namespaces : null;
+        var endTagStart = endTagStartOfWholeElement(token, startTag, outerNamespaces);
         // The element's content when the token is a whole element, else null.
         var content = endTagStart === -1 ? null : token.slice(startTag.end, endTagStart);
+        // How to read the content: the namespaces inside the element, whether its whitespace
+        // shows, and whether HTML drops a newline right after its start tag.
+        var contentContext = null;
+        if (content !== null){
+            var innerNamespaces = outerNamespaces ? outerNamespaces.copy() : new NamespaceStack();
+            innerNamespaces.startTag(startTag, token, 0);
+            var isPreformatted = PREFORMATTED_TAG_NAMES.has(startTag.name);
+            contentContext = {
+                namespaces: innerNamespaces,
+                preformatted: isPreformatted || !!(context && context.preformatted),
+                dropsLeadingNewline: isPreformatted
+            };
+        }
         var address;
         switch (startTag.name){
         case 'img':
@@ -1513,7 +2156,7 @@
             return address === null ? null : '<img src=' + JSON.stringify(address) + '>';
         case 'a':
             if (content !== null){
-                return linkKey(startTag, content);
+                return linkKey(startTag, content, contentContext);
             }
             // A link start tag on its own (when 'a' is not an atomic tag): its address.
             address = attributeValue(startTag, 'href');
@@ -1523,7 +2166,7 @@
             if (address !== null){
                 // The fallback content counts: it is what shows when the object cannot.
                 return '<object src=' + JSON.stringify(address) + '>' +
-                    (content === null ? '' : contentKey(content, false)) + '</object>';
+                    (content === null ? '' : contentKey(content, contentContext)) + '</object>';
             }
             break;
         case 'iframe':
@@ -1549,11 +2192,11 @@
         // inside a script, style, head or caller-listed element shows. Its tags count as written.
         var startTagText = token.slice(0, startTag.end);
         var endTagText = token.slice(endTagStart);
-        if (RAW_TEXT_TAG_NAMES.has(startTag.name)){
+        if (RAW_TEXT_TAG_NAMES.has(startTag.name) &&
+                !(outerNamespaces && outerNamespaces.inForeignContent())){
             return startTagText + rawTextKey(startTag.name, content) + endTagText;
         }
-        return startTagText + contentKey(content, PREFORMATTED_TAG_NAMES.has(startTag.name)) +
-            endTagText;
+        return startTagText + contentKey(content, contentContext) + endTagText;
     }
 
     /**
@@ -1563,13 +2206,14 @@
      *
      * @param {Object} startTag The link's start tag from parseStartTag.
      * @param {string} content The markup between the link's start and end tags.
+     * @param {Object} contentContext How to read the content, see contentKey.
      *
      * @return {string} The key.
      */
-    function linkKey(startTag, content){
+    function linkKey(startTag, content, contentContext){
         var address = attributeValue(startTag, 'href');
         var opening = address === null ? '<a>' : '<a href=' + JSON.stringify(address) + '>';
-        return opening + contentKey(content, false) + '</a>';
+        return opening + contentKey(content, contentContext) + '</a>';
     }
 
     /**
@@ -1619,10 +2263,7 @@
      * @return {string} The text without a leading newline.
      */
     function withoutLeadingNewline(text){
-        if (text.startsWith('\r\n')){
-            return text.slice(2);
-        }
-        return text[0] === '\n' || text[0] === '\r' ? text.slice(1) : text;
+        return text.slice(leadingNewlineLength(text, 0));
     }
 
     /**
@@ -1657,25 +2298,28 @@
      * - A raw text child (a script in a link) counts by its tags and rawTextKey.
      *
      * @param {string} content The markup between an element's start and end tags.
-     * @param {boolean} isPreformatted Whether the element itself is a pre or listing.
+     * @param {Object} contentContext {namespaces (a NamespaceStack inside the element),
+     *    preformatted (its whitespace shows: it is, or is inside, a pre or listing),
+     *    dropsLeadingNewline (it is a pre or listing)}.
      *
      * @return {string} The canonical content.
      */
-    function contentKey(content, isPreformatted){
+    function contentKey(content, contentContext){
         var finder = createFinder(content);
         var elements = createElementReader(content, finder);
         var parts = [];
         // The canonical text pieces read since the last tag; comments only separate them.
         var textPieces = [];
-        var preformattedDepth = isPreformatted ? 1 : 0;
-        var dropsNewline = isPreformatted;
-        var foreignDepth = 0;
+        var preformattedDepth = contentContext.preformatted ? 1 : 0;
+        var dropsNewline = contentContext.dropsLeadingNewline;
+        var namespaces = contentContext.namespaces.copy();
 
         function endText(){
             var text = textPieces.join('');
             textPieces = [];
             if (preformattedDepth > 0){
-                parts.push(dropsNewline ? withoutLeadingNewline(text) : text);
+                parts.push((dropsNewline ? withoutLeadingNewline(text) : text)
+                    .replace(/\r\n?/g, '\n'));
             } else {
                 parts.push(collapseWhitespace(text));
             }
@@ -1685,7 +2329,8 @@
         var textStart = 0;
         var lessThan = content.indexOf('<');
         while (lessThan !== -1){
-            var markup = readMarkupAt(content, lessThan, foreignDepth > 0, finder);
+            var inHTMLContent = !namespaces.inForeignContent();
+            var markup = readMarkupAt(content, lessThan, !inHTMLContent, finder);
             if (!markup){
                 lessThan = content.indexOf('<', lessThan + 1);
                 continue;
@@ -1696,21 +2341,20 @@
             if (markup.kind !== MarkupKind.comment){
                 endText();
             }
-            if (tag && tag.complete && !tag.isEndTag && foreignDepth === 0 &&
+            if (tag && tag.complete && !tag.isEndTag && inHTMLContent &&
                     RAW_TEXT_TAG_NAMES.has(tag.name)){
                 var rawText = elements.endOfRawTextElement(tag.name, tag.end);
-                var rawTextEnd = rawText ? rawText.endTagStart : content.length;
-                markupEnd = rawText ? rawText.end : content.length;
+                markupEnd = rawText.end;
                 parts.push(content.slice(lessThan, tag.end),
-                    rawTextKey(tag.name, content.slice(tag.end, rawTextEnd)),
-                    content.slice(rawTextEnd, markupEnd));
-            } else if (tag && tag.complete && !tag.isEndTag && foreignDepth === 0 &&
+                    rawTextKey(tag.name, content.slice(tag.end, rawText.endTagStart)),
+                    content.slice(rawText.endTagStart, markupEnd));
+            } else if (tag && tag.complete && !tag.isEndTag && inHTMLContent &&
                     tag.name === PLAINTEXT_TAG_NAME){
                 markupEnd = content.length;
                 parts.push(content.slice(lessThan));
             } else if (markup.kind !== MarkupKind.comment){
                 parts.push(content.slice(lessThan, markupEnd));
-                if (tag && foreignDepth === 0 && PREFORMATTED_TAG_NAMES.has(tag.name)){
+                if (tag && inHTMLContent && PREFORMATTED_TAG_NAMES.has(tag.name)){
                     if (!tag.isEndTag){
                         preformattedDepth++;
                         dropsNewline = true;
@@ -1718,11 +2362,11 @@
                         preformattedDepth--;
                     }
                 }
-                if (tag && FOREIGN_TAG_NAMES.has(tag.name)){
+                if (tag && tag.complete){
                     if (tag.isEndTag){
-                        foreignDepth = Math.max(0, foreignDepth - 1);
-                    } else if (!tag.selfClosing){
-                        foreignDepth++;
+                        namespaces.endTag(tag.name);
+                    } else {
+                        namespaces.startTag(tag, content, lessThan);
                     }
                 }
             }
@@ -1867,7 +2511,7 @@
     function createStartMap(afterMap, excludedKeys){
         var startMap = Object.create(null);
         Object.keys(afterMap).forEach(function(key){
-            if (key !== ' ' && !excludedKeys.has(key)){
+            if (!isWhitespaceKey(key) && !excludedKeys.has(key)){
                 startMap[key] = afterMap[key];
             }
         });
@@ -2193,7 +2837,7 @@
      * @return {boolean} Whether the run may anchor.
      */
     function mayAnchor(tokens, start, runLength){
-        if (tokens[start].key === ' '){
+        if (isWhitespaceKey(tokens[start].key)){
             return false;
         }
         for (var index = start; index < start + runLength; index++){
@@ -3161,10 +3805,14 @@
      *
      * @param {string} dataPrefix The validated prefix, or ''.
      *
-     * @return {string} 'data-operation-index' or 'data-<prefix>-operation-index'.
+     * @return {string} 'data-operation-index' or 'data-<prefix>-operation-index', with the
+     *    prefix in ASCII lower case.
      */
     function operationIndexAttributeName(dataPrefix){
-        return 'data-' + (dataPrefix ? dataPrefix + '-' : '') + 'operation-index';
+        // ASCII lower case: HTML lower-cases attribute names, so `data-F-operation-index` is
+        // the input's `data-f-operation-index`; comparing the unfolded name let such input
+        // through, and the browser then kept the input's value.
+        return 'data-' + (dataPrefix ? asciiLowerCase(dataPrefix) + '-' : '') + 'operation-index';
     }
 
     /**
@@ -3183,14 +3831,14 @@
     function someStartTag(html, visit){
         var finder = createFinder(html);
         var elements = createElementReader(html, finder);
-        var foreignDepth = 0;
+        var namespaces = new NamespaceStack();
         var position = 0;
         for (;;){
             var lessThan = html.indexOf('<', position);
             if (lessThan === -1){
                 return false;
             }
-            var markup = readMarkupAt(html, lessThan, foreignDepth > 0, finder);
+            var markup = readMarkupAt(html, lessThan, namespaces.inForeignContent(), finder);
             if (!markup){
                 position = lessThan + 1;
                 continue;
@@ -3204,25 +3852,24 @@
                 continue;
             }
             if (tag.isEndTag){
-                if (FOREIGN_TAG_NAMES.has(tag.name) && foreignDepth > 0){
-                    foreignDepth--;
-                }
+                namespaces.endTag(tag.name);
                 continue;
             }
             if (visit(tag, lessThan)){
                 return true;
             }
-            if (foreignDepth === 0 && tag.name === PLAINTEXT_TAG_NAME){
+            var inHTMLContent = !namespaces.inForeignContent();
+            if (inHTMLContent && tag.name === PLAINTEXT_TAG_NAME){
                 return false;
             }
-            if (foreignDepth === 0 && RAW_TEXT_TAG_NAMES.has(tag.name)){
+            if (inHTMLContent && RAW_TEXT_TAG_NAMES.has(tag.name)){
                 var rawText = elements.endOfRawTextElement(tag.name, tag.end);
-                if (!rawText){
+                if (!rawText.complete){
                     return false;
                 }
                 position = rawText.end;
-            } else if (FOREIGN_TAG_NAMES.has(tag.name) && !tag.selfClosing){
-                foreignDepth++;
+            } else {
+                namespaces.startTag(tag, html, lessThan);
             }
         }
     }
@@ -3343,7 +3990,9 @@
      * balanceOperations), so every start tag whose element is in it has its end tag in it.
      *
      * - Runs of text, void elements and whole (atomic) elements are wrapped in <del> or <ins>;
-     *   a run of whitespace alone is not marked, and only the after document's is kept (5.1).
+     *   a run of collapsible whitespace alone is not marked, and only the after document's is
+     *   kept (5.1). Whitespace inside pre or listing, and a non-breaking space, show, so a run
+     *   of them alone is marked.
      * - The start tag of an element that is in the change as a whole gets data-diff-node and the
      *   operation index; its content is rendered the same way. Wrapping such an element was
      *   invalid where its parent restricts content (`<del>` around an li or a td).
@@ -3353,7 +4002,9 @@
      *   it, such as the other side of the change, must not land inside the element.
      * - A deleted active element, or a deleted whole element holding one, is emitted inside
      *   `<template data-diff-node="del">`, where it is inert: a deleted style sheet in a <del>
-     *   still styled the page.
+     *   still styled the page. In svg or MathML an active element is a start tag, content and
+     *   end tag, not one token: the whole element goes into the template, so that the template
+     *   never ends inside it.
      * - A whole head: see render.
      * - In elements emitted as deleted, `id` becomes data-diff-deleted-id.
      * - Any other tag (an end tag, a tag without a partner in its document) is emitted as is.
@@ -3371,21 +4022,23 @@
     function renderChange(side, tokens, start, end, structure, opIndex, context){
         var isDeleted = side === 'del';
         var operationIndex = ' ' + context.operationIndexAttribute + '="' + opIndex + '"';
-        var wrapperStart = '<' + side + operationIndex +
-            (context.className ? ' class="' + context.className + '"' : '') + '>';
+        var wrapperStart = markerStart(side, opIndex, context);
         var output = '';
         var wrapped = '';
+        // Whether the wrapped run holds anything but collapsible whitespace.
+        var wrappedShows = false;
 
         function endWrapped(){
-            if (wrapped.trim()){
+            if (wrappedShows){
                 output += wrapperStart + wrapped + '</' + side + '>';
             } else if (!isDeleted){
-                // Whitespace alone gets no marker, but the after document's whitespace is still
-                // its text (it matters in <pre> and between elements); the before document's is
+                // Collapsible whitespace alone gets no marker, but the after document's
+                // whitespace is still its text (between elements, say); the before document's is
                 // gone.
                 output += wrapped;
             }
             wrapped = '';
+            wrappedShows = false;
         }
         function emit(string){
             endWrapped();
@@ -3402,8 +4055,11 @@
 
         for (var index = start; index <= end; index++){
             var token = tokens[index];
-            var string = token.string;
+            var string = renderedString(token);
             var role = structure.roles[index];
+            var partner = structure.partners[index];
+            var isWholeElementInChange = role === TagRole.start && partner > index &&
+                partner <= end;
             if (token.implied){
                 emit('</' + token.key.slice(2, -1) + '>');
             } else if (isWholeHead(token)){
@@ -3412,11 +4068,14 @@
                 } else if (!context.headChanged){
                     emit(inert(string));
                 }
+            } else if (isDeleted && isWholeElementInChange &&
+                    ACTIVE_TAG_NAMES.has(leadingStartTagName(string))){
+                emit(inert(renderedStrings(tokens, index, partner)));
+                index = partner;
             } else if (isDeleted && holdsActiveElement(string)){
                 emit(inert(string));
             } else if (role === TagRole.start){
-                var partner = structure.partners[index];
-                emit(partner > index && partner <= end ? marked(string, side) : string);
+                emit(isWholeElementInChange ? marked(string, side) : string);
             } else if (role === TagRole.end){
                 emit(string);
             } else if (role === TagRole.complete &&
@@ -3426,10 +4085,42 @@
                 var name = leadingStartTagName(string);
                 wrapped += isDeleted && name !== null && /id/i.test(string) ?
                     rewriteStartTag(string, '', true) : string;
+                wrappedShows = wrappedShows || !isCollapsibleWhitespace(token);
             }
         }
         endWrapped();
         return output;
+    }
+
+    /**
+     * Checks whether a token is whitespace that HTML collapses when it shows text: its key is
+     * the collapsed ' ' (references decoded) and it is not inside pre or listing. A
+     * non-breaking space is not: it keeps its width and stops a line break.
+     *
+     * @param {Object} token The token.
+     *
+     * @return {boolean} True for collapsible whitespace.
+     */
+    function isCollapsibleWhitespace(token){
+        return token.key === ' ' && !token.preformatted;
+    }
+
+    /**
+     * The rendered strings of a run of tokens, joined, with implied end tags written out.
+     *
+     * @param {Array.<Object>} tokens The tokens.
+     * @param {number} start The index of the first token.
+     * @param {number} end The index of the last token.
+     *
+     * @return {string} The text.
+     */
+    function renderedStrings(tokens, start, end){
+        var text = '';
+        for (var index = start; index <= end; index++){
+            text += tokens[index].implied ? '</' + tokens[index].key.slice(2, -1) + '>' :
+                renderedString(tokens[index]);
+        }
+        return text;
     }
 
     /**
@@ -3530,7 +4221,7 @@
             if (op.action === 'equal'){
                 for (var position = op.startInAfter; position <= op.endInAfter &&
                         position < afterEnd; position++){
-                    parts += afterTokens[position].string;
+                    parts += renderedString(afterTokens[position]);
                 }
                 return parts;
             }
@@ -3545,7 +4236,7 @@
             return parts;
         }).join('');
         return rendering + unterminatedEnding(heldBefore, heldAfter, beforeTokens.length - 1,
-            operations, context);
+            afterTokens.length - 1, operations, context);
     }
 
     /**
@@ -3553,45 +4244,82 @@
      * createUnterminatedToken). In HTML such a token takes the rest of the document: whatever
      * the rendering put after it would be read as part of it - a quote in the next marker's
      * attribute could close its open attribute value and turn the text after it into live
-     * markup, and an unclosed comment or raw text element would hide the rest of the diff. So
-     * the token is never wrapped and is emitted last, and at most one is emitted: the after
-     * document's, or else the deleted before document's. A deleted unterminated script or style
-     * would still act on the page, so it is emitted inside an inert template, left open:
-     * nothing may follow it. The others show nothing in a browser (the input ends inside them),
-     * so dropping the before document's when both exist hides nothing.
+     * markup, and an unclosed comment would hide the rest of the diff. So it is never wrapped,
+     * it is emitted last, and at most one is emitted: the after document's, or else the deleted
+     * before document's.
+     *
+     * - A plaintext element shows its text, but no end tag closes it. A deleted one is shown as
+     *   its content, escaped, in a <del> (emitted even when the after document has its own
+     *   unterminated token, which follows it); an inserted one is emitted inside an <ins> that
+     *   the end of the input closes.
+     * - A deleted script that ends in the double-escaped state (`</script>` would not close it,
+     *   see endOfScriptElement) would still run, so it is emitted inside an inert template,
+     *   left open: nothing may follow it.
+     * - The others (a tag the input ends inside, an unclosed bogus comment or CDATA section)
+     *   show nothing in a browser, so dropping the before document's when the after document
+     *   has one hides nothing.
      *
      * @param {Object|null} heldBefore The before document's unterminated last token, or null.
      * @param {Object|null} heldAfter The after document's unterminated last token, or null.
      * @param {number} lastBeforeIndex The index of the before document's last token.
+     * @param {number} lastAfterIndex The index of the after document's last token.
      * @param {Array.<Object>} operations The operations.
      * @param {Object} context The call's rendering context, see render.
      *
      * @return {string} The text to end the rendering with.
      */
-    function unterminatedEnding(heldBefore, heldAfter, lastBeforeIndex, operations, context){
-        if (heldAfter){
-            return heldAfter.string;
-        }
-        if (!heldBefore){
-            return '';
-        }
-        var opIndex = -1;
+    function unterminatedEnding(heldBefore, heldAfter, lastBeforeIndex, lastAfterIndex,
+            operations, context){
+        // The operations holding each document's last token. Equal operations render the after
+        // document's tokens: a held before token matched with an after token is the after one.
+        var beforeOpIndex = -1;
+        var afterOpIndex = -1;
         operations.forEach(function(op, index){
             if (op.action !== 'insert' && op.startInBefore <= lastBeforeIndex &&
                     lastBeforeIndex <= op.endInBefore){
-                opIndex = index;
+                beforeOpIndex = index;
+            }
+            if (op.action !== 'delete' && op.startInAfter <= lastAfterIndex &&
+                    lastAfterIndex <= op.endInAfter){
+                afterOpIndex = index;
             }
         });
-        // Equal operations render the after document's tokens: an unterminated before token
-        // matched with an after token is already rendered as that token.
-        if (opIndex !== -1 && operations[opIndex].action === 'equal'){
-            return '';
+        var ending = '';
+        if (heldBefore && beforeOpIndex !== -1 && operations[beforeOpIndex].action !== 'equal'){
+            if (leadingStartTagName(heldBefore.string) === PLAINTEXT_TAG_NAME){
+                var content = heldBefore.string.slice(parseStartTag(heldBefore.string).end);
+                if (/[^ \t\n\f\r]/.test(content)){
+                    ending += markerStart('del', beforeOpIndex, context) + escapeText(content) +
+                        '</del>';
+                }
+            } else if (!heldAfter){
+                ending += holdsActiveElement(heldBefore.string) ? '<template ' +
+                    DIFF_NODE_ATTRIBUTE + '="del" ' + context.operationIndexAttribute + '="' +
+                    beforeOpIndex + '">' + heldBefore.string : heldBefore.string;
+            }
         }
-        if (opIndex !== -1 && holdsActiveElement(heldBefore.string)){
-            return '<template ' + DIFF_NODE_ATTRIBUTE + '="del" ' +
-                context.operationIndexAttribute + '="' + opIndex + '">' + heldBefore.string;
+        if (heldAfter){
+            var isInsertedPlaintext = afterOpIndex !== -1 &&
+                operations[afterOpIndex].action !== 'equal' &&
+                leadingStartTagName(heldAfter.string) === PLAINTEXT_TAG_NAME;
+            ending += (isInsertedPlaintext ? markerStart('ins', afterOpIndex, context) : '') +
+                heldAfter.string;
         }
-        return heldBefore.string;
+        return ending;
+    }
+
+    /**
+     * The start tag of an <ins> or <del> marker.
+     *
+     * @param {string} side 'ins' or 'del'.
+     * @param {number} opIndex The operation's index.
+     * @param {Object} context The call's rendering context, see render.
+     *
+     * @return {string} The start tag.
+     */
+    function markerStart(side, opIndex, context){
+        return '<' + side + ' ' + context.operationIndexAttribute + '="' + opIndex + '"' +
+            (context.className ? ' class="' + context.className + '"' : '') + '>';
     }
 
     /**

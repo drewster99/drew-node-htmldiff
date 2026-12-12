@@ -9,8 +9,10 @@ describe('Review fixes, Phase 5: rendering', function(){
     // 5.1: whitespace that only one side has gets no marker, but the after side's whitespace is
     // still text of the new document and is emitted; the before side's is not.
     describe('5.1 whitespace that only the after text has', function(){
+        // 9A.5: inside pre whitespace shows, so whitespace inserted alone is marked.
         it('should keep whitespace inserted inside <pre>', function(){
-            expect(diff('<pre>x</pre>', '<pre>x </pre>')).to.equal('<pre>x </pre>');
+            expect(diff('<pre>x</pre>', '<pre>x </pre>')).to.equal(
+                '<pre>x<ins data-operation-index="1"> </ins></pre>');
         });
 
         it('should keep whitespace inserted between elements', function(){
@@ -22,7 +24,10 @@ describe('Review fixes, Phase 5: rendering', function(){
 
     describe('5.1 whitespace that only the before text has', function(){
         it('should not emit whitespace that only the before text has', function(){
-            expect(diff('<pre>x </pre>', '<pre>x</pre>')).to.equal('<pre>x</pre>');
+            // 9A.5: except inside pre, where whitespace shows and its deletion is marked.
+            expect(diff('<pre>x </pre>', '<pre>x</pre>')).to.equal(
+                '<pre>x<del data-operation-index="1"> </del></pre>');
+            expect(diff('<p>x </p>', '<p>x</p>')).to.equal('<p>x</p>');
             expect(diff('<p>x</p>\n<p>y</p>', '<p>x</p>')).to.equal('<p>x</p>' +
                 '<p data-diff-node="del" data-operation-index="1">' +
                 '<del data-operation-index="1">y</del></p>');

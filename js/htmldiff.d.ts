@@ -52,23 +52,38 @@ declare namespace diff {
         /**
          * The token's source text: the tokens' strings, joined, give the document back, except
          * comments between tokens, which are removed. A comment inside a word (`a<!--x-->b`)
-         * stays in that word's `string`. An implied end tag's `string` is `''`.
+         * stays in that word's `string`, and so does a comment right after a literal `<` or
+         * `&` or a character reference without `;` (removing it would join the text into
+         * markup or a different reference). An implied end tag's `string` is `''`.
          */
         string: string;
         /**
          * The value tokens are compared by: tokens with equal keys are the same. For text,
-         * character references are decoded (`&copy;` and `©` are equal) and comments inside a
-         * word are left out; tags and whole elements have keys described in the README (a
-         * link's `href` and content, an image's `src`, …).
+         * character references are decoded (`&copy;` and `©` are equal), comments are left out
+         * and runs of HTML whitespace are one space (a non-breaking space stays itself); inside
+         * `pre` and `listing` whitespace is kept as written. Tags and whole elements have keys
+         * described in the README (a link's `href` and content, an image's `src`, …).
          */
         key: string;
         /**
          * Present, and `true`, on a token the input ends inside (an unclosed attribute quote, a
-         * tag without `>`, a raw text element such as `<script>` without its end tag, an unclosed
-         * bogus comment or CDATA section). As in HTML, such a token runs to the end of the input;
-         * `diff` emits it last and never wraps it.
+         * tag without `>`, a `plaintext` element, a `script` that ends double-escaped, an
+         * unclosed bogus comment or CDATA section). As in HTML, such a token runs to the end of
+         * the input; `diff` emits it last and never wraps it.
          */
         unterminated?: true;
+        /**
+         * Present, and `true`, on a raw text element the input ends inside (`<textarea>old` at
+         * the end): the browser closes it at the end of the input and shows it, so it is a whole
+         * element, compared as if its end tag were written, and `diff` writes the end tag out
+         * after it. Its `string` is the input's (start tag and content, without an end tag).
+         */
+        closedByEndOfInput?: true;
+        /**
+         * Present, and `true`, on a whitespace token inside `pre` or `listing`, where whitespace
+         * shows: its `key` is its exact text, and `diff` marks a change of such whitespace alone.
+         */
+        preformatted?: true;
         /**
          * Present, and `true`, on an end tag that HTML implies where the document leaves it out
          * (an `li` ended by the next `li` or by `</ul>`, a `p` ended by a `div`, …). Its `string`

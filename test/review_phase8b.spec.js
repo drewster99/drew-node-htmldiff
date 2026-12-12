@@ -89,11 +89,12 @@ describe('Review fixes, Phase 8B: keys and rendering structure', function(){
         });
 
         it('should make a deleted unterminated script or style inert (8A note)', function(){
-            // Nothing may follow an unterminated token, not even the template's end tag.
+            // 9A.1: the end of the input closes a raw text element, so the deleted one is
+            // closed and its template ends.
             expect(diff('<p>a</p><script>x', '<p>a</p>')).to.equal(
-                '<p>a</p><template' + marked('del', 1) + '><script>x');
+                '<p>a</p><template' + marked('del', 1) + '><script>x</script></template>');
             expect(diff('<p>a</p><style>p{}', '<p>a</p>')).to.equal(
-                '<p>a</p><template' + marked('del', 1) + '><style>p{}');
+                '<p>a</p><template' + marked('del', 1) + '><style>p{}</style></template>');
         });
 
         it('should still emit a deleted unterminated tag that is not active as is', function(){

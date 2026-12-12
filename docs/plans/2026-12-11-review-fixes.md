@@ -661,6 +661,86 @@ diffs; the findings come from targeted inputs. All are fixed.
 | 9A.7 | Fallback tag-name key regex disagrees with the state machine (U+1680 names; `<div/>`) (C3) | All tag keys from the state machine's parsed name |
 | 9A.8 | Uppercase `dataPrefix` bypasses the reserved-attribute check (C3-7, K3-7) | ASCII-lowercase the generated attribute name for comparison and output |
 
+Result: 9A.1–9A.8 are fixed. Tests: `test/review_phase9a.spec.js` (64 cases); against `334ba49`
+48 failed, the other 16 pin behaviour that held (unchanged plaintext, CRLF in pre, `&nbsp;` equal
+to a literal non-breaking space, comments after words removed, linear-time scans, …).
+Verification standard (new): `test/helpers/dom.js` checks every 9A case with parse5 (7.3.0, the
+last major with a CommonJS build; devDependency only): (a) every marker name in the output source
+is an element or attribute in the parsed output, never text in raw text, an attribute value, a
+comment or CDATA, and never dropped by the parser (count in source = attribute names + data
+occurrences; data occurrences ≤ the inputs'); (b) the parsed output projected to each side equals
+the parsed input — before side: remove marker `<ins>` and `data-diff-node="ins"` elements, unwrap
+marker `<del>` and inert templates, keep `data-diff-node="del"` elements; after side: the reverse;
+a `changed` head is the after head (head content left out on the before side). The after side is
+compared exactly (namespaces, names, sorted attributes, text); the before side by names and text
+without whitespace (the documented losses: after spelling of unchanged tokens, before-only
+whitespace, template namespace, a deleted plaintext shown as text). Fragments are parsed in a body
+context, documents (html/head/body tag or doctype) as documents with html/head/body transparent.
+`dom.modeledAsHtml` restricts the property use to inputs the HTML parser reads as the library
+models them (it rejects the adoption agency case `<b>a<p>b</b>`, which neither models). The check
+runs in the new spec over the matching baseline (138 of the 340 directed pairs qualify) and
+the seeded random documents, and inside `structure.expectBothSidesRebuilt` (Phases 4.3, 7, 8A,
+8B, 8C property suites), except inputs with a `<select>` (9B.1: the parser ignores `<ins>` there).
+A scratch fuzz of 31,700 diffs of the new constructs (unclosed tails, pre, nbsp, references,
+kept comments, foreignObject, script escapes) found no failure; the old library failed 80 of 7,916.
+- 9A.1: an unclosed raw text element (not plaintext) is a `closedByEndOfInput` token: keyed as if
+  its end tag were written, rendered with `</name>` appended (`renderedString`), a whole element
+  in `readStructure`. Decisions: an end tag the input ends inside (`<textarea>a</textarea x="`)
+  is split off as an unterminated token after the element (HTML drops it; writing `</textarea>`
+  inside its open quote would swallow the rest); a script that ends double-escaped stays
+  unterminated (`</script>` would not close it; the deleted one keeps the open inert template).
+  `endOfRawTextElement` now returns `{complete, endTagStart, end, closable}`. Plaintext: deleted
+  → `<del>` + escaped content (also before an after document's own unterminated token); inserted
+  → `<ins>` left open, closed by the end of input; the dead "deleted unterminated script" path
+  remains only for double-escaped scripts.
+- 9A.2 (choice: keep the comment, not `&lt;`): a complete comment right after a unit that
+  "joins" — a literal `<`, a literal `&`, a character reference without `;` — stays in that
+  token's string (key unchanged), so the output keeps the input bytes and the parse. The `&`
+  and reference cases became necessary with 9A.6 (`&<!--x-->copy;`, `&not<!---->in;`).
+- 9A.3: `endOfScriptElement` follows the script data, escaped and double-escaped states; every
+  scan reaches it through `endOfRawTextElement`.
+- 9A.4: `NamespaceStack` (svg/MathML frames; HTML integration points `foreignObject`, `desc`,
+  `title`; MathML text integration points with the `mglyph`/`malignmark` exception;
+  `annotation-xml` by its `encoding`; `<svg>` in annotation-xml) is used by the tokenizer, the
+  atomic scan, `contentKey`, `someStartTag` (reserved attributes, active elements) and keys
+  (whole-element tokens carry their start context into `getKeyForToken`); `readStructure` uses
+  the same `namespaceOfStartTag`/`elementHoldsHTML` per open element. Decision: breakout start
+  tags (`<p>` directly in svg) are not modeled; in HTML content inside an integration point only
+  its own end tag pops it. A deleted active element in foreign content (a start tag, content and
+  end tag) is put whole into the template (was: the start tag alone, crossing tags).
+- 9A.5: keys collapse only HTML whitespace; nbsp and other Unicode spaces stay in keys.
+  Whitespace tokens inside pre/listing are `preformatted`, keyed exactly (CR LF → LF); rendering
+  marks a run unless it is only collapsible whitespace (`key === ' '`, not preformatted). The
+  newline after `<pre>`/`<listing>` is part of the start tag's token. A link inside pre keeps
+  its whitespace (`contentKey` gets the preformatted context). The matcher's whitespace tests
+  use `isWhitespaceKey` where a whitespace key could otherwise start or anchor a match.
+- 9A.6: `readTextUnit`/`characterReferenceLength`: numeric references by digits; named ones by
+  the longest table name, found by decoding growing prefixes with `entities.decodeHTML` (a prefix
+  is a name when decoding it does not just append its last character; at most 32 letters). A
+  reference counts as the first character it shows; a literal `&` is punctuation (was: always
+  started a word).
+- 9A.7: start and end tags without a specific key are keyed by `scanTag`'s name; the regex stays
+  only for doctype and bogus comments.
+- 9A.8: `operationIndexAttributeName` lower-cases the prefix (output and reserved check).
+- Existing tests changed to pin the more correct behaviour (standing permission): `diff.spec.js`
+  nbsp vs space now a marked change; Phase 1 prefix `my-Prefix2` written lower case; Phase 3
+  link key `a&nbsp;b` equals `a\u00A0b`, not `a b`; Phase 5 whitespace inserted/deleted alone
+  in pre is marked (a `<p>` case added for the unmarked collapsible deletion); Phase 8B deleted
+  unclosed script/style closed inside a closed template. `matching_baseline.json` regenerated:
+  50 cases' match indexes changed (token boundaries of `&…` and nbsp runs), 13 in matched text,
+  12 in output — each from nbsp ≠ space (case 13 `Hello&nbsp;world` → `Hello world` now marked;
+  whitespace runs holding nbsp compared exactly) or from a reference counted as punctuation
+  joining the next word after whitespace (`&amp;über`). Test helpers: `structure.js` compares
+  before-side whitespace keys without HTML whitespace (`comparableKey`: a run `&nbsp; ` is one
+  token now) and runs the parse5 check in `expectBothSidesRebuilt`.
+- Real data: DPLA v1 → v2 `del 23 wifi dels 11`, output byte-identical, 151 ms. All snapshot
+  pairs (66 documents): 58 outputs byte-identical, 8 changed, all 66 pass the parse5 check
+  (before and after the change). Every difference is a space ↔ `&nbsp;` edit Apple made, now
+  marked (App Review 2024-03-06/11/12 "Kids&nbsp;Category", 2026-06-08 seven, 2026-10-17 one;
+  DPLA 2026-06-08 one, 2026-06-18 one, 2026-10-26 25); with spaces and nbsp removed both sides
+  are unchanged and all other markers are equal, except DPLA 2026-06-18 where one inserted
+  sentence is aligned one phrase differently (same text inserted).
+
 ### 9B — Rendering and keys
 | # | Finding | Fix |
 |---|---|---|
