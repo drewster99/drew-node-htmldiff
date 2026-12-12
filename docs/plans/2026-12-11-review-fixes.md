@@ -586,3 +586,59 @@ unchanged; `<ins>` 170 → 182, `<del>` 206 → 218 as large replacements split)
 | 8D.3 | UMD wrapper ignores `define.amd` (K2-12) | Check `define.amd` |
 | 8D.4 | CLI: stdout write failure exits 0 (C2-13); check-then-write race (C2-14); argument errors on stdout; `--help` exits 1; extra trailing newline; any `TypeError` from `diff` shown as an option error (K2-9, K2-14) | Checked writes for stdout; open the output without truncation, compare identity of the opened file with the opened inputs, then truncate and write through the descriptor; diagnostics on stderr; `--help` exit 0; exact output bytes; options validated by an exported `InvalidOptionError` (a `TypeError` subclass) |
 | 8D.5 | README performance claim understated; README links a changelog not shipped; token `string` documentation (C2, K2) | Correct the claims with the 8C measurements; ship `CHANGELOG.md`; document token `string`/`key` precisely |
+
+Result: 8D.1, 8D.2, 8D.4 and 8D.5 are done (8D.3 was done in 8A). Tests:
+`test/review_phase8d.spec.js` (37 cases); against `8301eb5` 28 failed, the 9 that passed pin
+behaviour that already held (options checked before inputs, a reserved attribute already gave a
+clean CLI message, directory/read-only/`/dev/null` outputs, a longer output fully replaced, an
+unreadable input, the two README example checks). The typings test gained the error classes
+(7 errors against the old typings).
+- 8D.1: `diff` throws `TypeError` (`before must be a string; got number`) unless both inputs are
+  string primitives (a `String` object is rejected), after the options and before
+  `rejectReservedAttributes`; `htmlToTokens` likewise for `html` (decision: the same rule for
+  the other public entry point). `diff(null, null)` no longer returns `null` through the
+  identical-input shortcut. Plain `TypeError`, not `InvalidOptionError`: a wrong argument type,
+  not a rejected option.
+- 8D.2: a name is an ASCII letter followed by ASCII letters and PCENChar (`-`, `.`, digits, `_`,
+  the spec's non-ASCII ranges), so every HTML tag name, every valid custom element name and the
+  reviewer's `my_widget`, `x.y` are accepted; ASCII case folding only (`x-É` does not match
+  `<x-é>`). `''` is the default list (0.9.4 source checked: `atomicTags ? … : default`); `' '`,
+  `'a,'` and other empty names still throw.
+- 8D.4: `InvalidOptionError` and `ReservedAttributeError` (ES2015 classes extending `TypeError`,
+  `name` on the prototype) are exported as `diff.InvalidOptionError`/`diff.ReservedAttributeError`
+  and declared in the typings; every option check throws the first, `rejectReservedAttributes`
+  the second (decision per the 8B.6 note: an input error, reported cleanly by the CLI). CLI
+  (`htmldiff-cli.ts`, rewritten around `main`): inputs are opened, `fstat`ed (bigint, exact
+  inode numbers) and read through their descriptors, which stay open (so an inode cannot be
+  reused before the comparison); the output is opened `O_WRONLY|O_CREAT` without truncation,
+  its descriptor `fstat`ed and compared by device + inode with the inputs, then (regular files
+  only; a device such as `/dev/null` is not truncated) `ftruncate`d and written through the
+  descriptor; the `realpath` check is gone (device + inode covers every spelling and link). The
+  race is tested by a preload that swaps the output path for a hard link to the before file at
+  the moment the CLI opens it (old CLI: before file overwritten). stdout: `process.stdout.write`
+  of the exact bytes with an `error` listener and a completion callback (EPIPE from a closed
+  pipe, EBADF from a read-only descriptor → `Couldn't write to stdout: …`, exit 1); diagnostics
+  are written with `writeSync(2, …)` so they are complete before `process.exit`. Invalid
+  command lines (fewer than three file names, unknown, repeated or value-less option) print a
+  message and the usage to stderr, exit 1; `--help` and `-h` (decision: `-h` added) print the
+  usage to stdout, exit 0. A `TypeError` that is neither error class still propagates with its
+  stack (tested with a preload replacing the library). Decision: interfaces and object literals
+  instead of classes in the CLI, because `tsc` (target ESNext) emits class fields, which need
+  Node 12 and would break `engines` `>=10.0.0`.
+- 8D.5: README: performance section rewritten from the 8C table (before anchoring → now, growth
+  ×1.7–2.3 per doubling, the work budget and its balanced-replacement fallback) with the earlier
+  table kept for memory and tokenizing; `entities` 7 (CommonJS, Node ≥ 10; AMD by name; plain
+  script needs the global); Tokenizer section rewritten for 8A (tag state machine, unterminated
+  tokens, unterminated comments removed, CDATA only in svg/math, ASCII folding, references);
+  raw-text elements, the error classes, token `string`/`key`/`unterminated`/`implied`, the CLI
+  behaviour, comments kept in identical inputs and atomic tokens; four new
+  `<!-- before → after -->` examples. Every such example and the API example are checked byte
+  for byte by the new spec. `CHANGELOG.md`: complete 1.0.0 entry (Phases 1–8), in `files`;
+  README links it. `npm pack --dry-run`: `CHANGELOG.md`, `LICENSE`, `README.md`,
+  `htmldiff-cli.js`, `js/htmldiff.d.ts`, `js/htmldiff.js`, `package.json` (7 files).
+- Existing tests changed (standing permission): Phase 1 "x.note" now read as a name that does
+  not match `x-note` (was: rejected); Phase 1 empty-names list no longer contains `''` (now the
+  default list); Phase 6 three stdout expectations without the trailing newline; Phase 6 usage
+  test reads stderr (no arguments is an invalid command line).
+- Not done (decision): no way to turn atomic tags off (no row asked for it; `''` keeps 0.9.4's
+  meaning).

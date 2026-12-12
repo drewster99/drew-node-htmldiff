@@ -9,28 +9,58 @@
  * attribute will be named `data-${dataPrefix-}operation-index`. Only letters, digits and hyphens
  * are accepted. `null`, `undefined` and `''` mean no prefix.
  * @param atomicTags (Optional) Comma separated list of tag names. The list has to be in the form
- * `tag1,tag2,...` e. g. `head,script,style`; each name is a letter followed by letters, digits or
- * hyphens, and matches a tag name exactly, ignoring case. An atomic tag is one whose child nodes
- * should not be compared - the entire tag should be treated as one token. This is useful for tags
- * where it does not make sense to insert `<ins>` and `<del>` tags. If `null` or `undefined`, the
- * default list `iframe,object,math,svg,script,video,head,style,a,textarea` is used. The list
- * applies to this call only.
+ * `tag1,tag2,...` e. g. `head,script,style`; each name is an ASCII letter followed by ASCII
+ * letters and the characters of an HTML custom element name (digits, `-`, `.`, `_` and the
+ * non-ASCII PCENChar ranges), and matches a tag name exactly, ignoring ASCII case. An atomic tag
+ * is one whose child nodes should not be compared - the entire tag should be treated as one
+ * token. This is useful for tags where it does not make sense to insert `<ins>` and `<del>` tags.
+ * If `null`, `undefined` or `''`, the default list
+ * `iframe,object,math,svg,script,video,head,style,a,textarea` is used. The list applies to this
+ * call only.
  * @return The combined HTML content with differences wrapped in `<ins>` and `<del>` tags.
- * @throws {TypeError} If `className`, `dataPrefix` or `atomicTags` is invalid (options are
- * validated before any work, whatever the inputs), or if a start tag in either document carries
- * an attribute the diff adds itself: `data-diff-node`, `data-diff-deleted-id`, or the operation
- * index attribute of this call (`data-operation-index`, or `data-${dataPrefix}-operation-index`).
+ * @throws {diff.InvalidOptionError} If `className`, `dataPrefix` or `atomicTags` is invalid
+ * (options are validated before any work, whatever the inputs).
+ * @throws {TypeError} If `before` or `after` is not a string.
+ * @throws {diff.ReservedAttributeError} If a start tag in either document carries an attribute
+ * the diff adds itself: `data-diff-node`, `data-diff-deleted-id`, or the operation index
+ * attribute of this call (`data-operation-index`, or `data-${dataPrefix}-operation-index`).
  */
 declare function diff(before: string, after: string, className?: string | null, dataPrefix?: string | null, atomicTags?: string | null): string;
 
 declare namespace diff {
     /**
+     * Thrown by `diff` and `htmlToTokens` for an invalid `className`, `dataPrefix` or
+     * `atomicTags`. A `TypeError`, so code that catches `TypeError` still catches it.
+     */
+    class InvalidOptionError extends TypeError {
+        name: "InvalidOptionError";
+    }
+
+    /**
+     * Thrown by `diff` when a start tag in either document carries an attribute the diff adds
+     * itself (`data-diff-node`, `data-diff-deleted-id`, or the call's operation index attribute).
+     * A `TypeError`, so code that catches `TypeError` still catches it.
+     */
+    class ReservedAttributeError extends TypeError {
+        name: "ReservedAttributeError";
+    }
+
+    /**
      * One token of a tokenized HTML document.
      */
     interface Token {
-        /** The token's text exactly as it appears in the document. */
+        /**
+         * The token's source text: the tokens' strings, joined, give the document back, except
+         * comments between tokens, which are removed. A comment inside a word (`a<!--x-->b`)
+         * stays in that word's `string`. An implied end tag's `string` is `''`.
+         */
         string: string;
-        /** The value tokens are compared by: tokens with equal keys are the same. */
+        /**
+         * The value tokens are compared by: tokens with equal keys are the same. For text,
+         * character references are decoded (`&copy;` and `©` are equal) and comments inside a
+         * word are left out; tags and whole elements have keys described in the README (a
+         * link's `href` and content, an image's `src`, …).
+         */
         key: string;
         /**
          * Present, and `true`, on a token the input ends inside (an unclosed attribute quote, a
@@ -52,11 +82,12 @@ declare namespace diff {
      * Tokenizes a string of HTML into the tokens `diff` compares.
      * @param html The HTML to tokenize.
      * @param atomicTags (Optional) Comma separated list of atomic tag names, as for `diff`. If
-     * `null` or `undefined`, the default list is used. The list applies to this call only.
+     * `null`, `undefined` or `''`, the default list is used. The list applies to this call only.
      * @return The tokens, in document order. Comments are removed, except a comment inside a
      * word, which stays in that word's `string` and is left out of its `key`. Each end tag HTML
      * implies is a token of its own (see `Token.implied`).
-     * @throws {TypeError} If `atomicTags` is invalid.
+     * @throws {diff.InvalidOptionError} If `atomicTags` is invalid.
+     * @throws {TypeError} If `html` is not a string.
      */
     function htmlToTokens(html: string, atomicTags?: string | null): Token[];
 }

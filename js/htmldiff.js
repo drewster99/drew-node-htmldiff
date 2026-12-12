@@ -437,15 +437,6 @@
     }
 
     /**
-     * The tags treated as atomic when the caller supplies no list.
-     * @see function diff.
-     */
-    // Added head and style (for style tags inside the body). A textarea shows its content as
-    // literal text, so <ins> and <del> inside it would be shown, not rendered.
-    var defaultAtomicTagNames =
-        parseAtomicTags('iframe,object,math,svg,script,video,head,style,a,textarea');
-
-    /**
      * Elements whose content is text, not markup, in HTML content: the raw text elements, the
      * escapable raw text elements (textarea, title), and noscript, which browsers read as raw
      * text when scripting is on. Their content ends at the first matching end tag, whatever it
@@ -478,37 +469,97 @@
     var WHITESPACE = /^\s+$/;
 
     /**
+     * The error thrown for an invalid option (className, dataPrefix or atomicTags). A TypeError,
+     * as before it existed, so that callers catching TypeError still catch it; its own class lets
+     * a caller tell a rejected option from a defect.
+     */
+    class InvalidOptionError extends TypeError {}
+    Object.defineProperty(InvalidOptionError.prototype, 'name', {value: 'InvalidOptionError',
+        writable: true, configurable: true});
+
+    /**
+     * The error thrown when an input start tag carries an attribute the diff adds itself (see
+     * rejectReservedAttributes). A TypeError: the input cannot be diffed as given.
+     */
+    class ReservedAttributeError extends TypeError {}
+    Object.defineProperty(ReservedAttributeError.prototype, 'name',
+        {value: 'ReservedAttributeError', writable: true, configurable: true});
+
+    /**
+     * An atomic tag name: an ASCII letter, then ASCII letters (compared ignoring ASCII case, as
+     * tag names are) and the characters HTML allows in a custom element name after its first
+     * letter (PCENChar: '-', '.', digits, '_', and the listed non-ASCII ranges). So every
+     * built-in tag name and every valid custom element name (`my-widget`, `math-α`) is
+     * accepted, as are names such as `my_widget` or `x.y` that the tokenizer reads as tag
+     * names; markup and pattern characters are not.
+     */
+    var ATOMIC_TAG_NAME = /^[A-Za-z][-.0-9_A-Za-z\u00B7\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u037D\u037F-\u1FFF\u200C\u200D\u203F\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\u{10000}-\u{EFFFF}]*$/u;
+
+    /**
      * Parses a caller-supplied list of atomic tag names into a set of lower-case names.
      *
      * The names are compared against parsed tag names and never reach a RegExp, so a caller
      * cannot make every tag atomic with '.', match 'x-note' with 'x.note', or hang the
-     * tokenizer with a backtracking pattern. Anything that is not a plain tag name is rejected
-     * rather than ignored, so a typo cannot silently change what is compared.
+     * tokenizer with a backtracking pattern. Anything that is not a tag name (see
+     * ATOMIC_TAG_NAME) is rejected rather than ignored, so a typo cannot silently change what
+     * is compared.
      *
      * @param {string|null|undefined} atomicTags Comma separated list of tag names, e.g.
-     *    'head,script,style'; null or undefined selects the default list.
+     *    'head,script,style'; null, undefined and '' select the default list ('' as in
+     *    node-htmldiff 0.9.4, which treated any falsy list as none given).
      *
-     * @return {Set.<string>} The lower-case tag names.
+     * @return {Set.<string>} The tag names, ASCII lower-cased.
+     *
+     * @throws {InvalidOptionError} If atomicTags is not a string, null or undefined, or a name
+     *    in it is not a tag name.
      */
     function parseAtomicTags(atomicTags){
-        if (atomicTags === null || atomicTags === undefined){
+        if (atomicTags === null || atomicTags === undefined || atomicTags === ''){
             return defaultAtomicTagNames;
         }
         if (typeof atomicTags !== 'string'){
-            throw new TypeError('atomicTags must be a comma separated string of tag names, ' +
-                'null or undefined; got ' + typeof atomicTags);
+            throw new InvalidOptionError('atomicTags must be a comma separated string of tag ' +
+                'names, null or undefined; got ' + typeof atomicTags);
         }
         var names = new Set();
         atomicTags.split(',').forEach(function(name){
             var trimmed = name.trim();
-            if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(trimmed)){
-                throw new TypeError('atomicTags must be a comma separated list of tag names ' +
-                    '(a letter followed by letters, digits or hyphens); invalid name ' +
+            if (!ATOMIC_TAG_NAME.test(trimmed)){
+                throw new InvalidOptionError('atomicTags must be a comma separated list of tag ' +
+                    'names (an ASCII letter followed by letters, digits, hyphens, periods, ' +
+                    'underscores or other custom element name characters); invalid name ' +
                     JSON.stringify(trimmed) + ' in ' + JSON.stringify(atomicTags));
             }
             names.add(asciiLowerCase(trimmed));
         });
         return names;
+    }
+
+    /**
+     * The tags treated as atomic when the caller supplies no list.
+     * @see function diff.
+     */
+    // Added head and style (for style tags inside the body). A textarea shows its content as
+    // literal text, so <ins> and <del> inside it would be shown, not rendered.
+    var defaultAtomicTagNames =
+        parseAtomicTags('iframe,object,math,svg,script,video,head,style,a,textarea');
+
+    /**
+     * Rejects a document that is not a string. Other values were diffed as if they were text
+     * (`diff(123, 456)` gave ''), returned as they were (`diff(null, null)` gave null), or failed
+     * deep inside the tokenizer.
+     *
+     * @param {*} html The value passed as a document.
+     * @param {string} parameterName The parameter's name, for the message.
+     *
+     * @throws {TypeError} If html is not a string primitive. Not an InvalidOptionError: the
+     *    caller passed a wrong type, not an option the diff rejects.
+     */
+    function rejectNonString(html, parameterName){
+        if (typeof html !== 'string'){
+            throw new TypeError(parameterName + ' must be a string; got ' +
+                (html === null ? 'null' : typeof html));
+        }
     }
 
     /**
@@ -525,7 +576,7 @@
             return '';
         }
         if (typeof className !== 'string'){
-            throw new TypeError('className must be a string, null or undefined; got ' +
+            throw new InvalidOptionError('className must be a string, null or undefined; got ' +
                 typeof className);
         }
         return className.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
@@ -546,8 +597,8 @@
             return '';
         }
         if (typeof dataPrefix !== 'string' || !/^[A-Za-z0-9-]*$/.test(dataPrefix)){
-            throw new TypeError('dataPrefix must be a string of letters, digits and hyphens, ' +
-                'null or undefined; got ' + (typeof dataPrefix === 'string' ?
+            throw new InvalidOptionError('dataPrefix must be a string of letters, digits and ' +
+                'hyphens, null or undefined; got ' + (typeof dataPrefix === 'string' ?
                     JSON.stringify(dataPrefix) : typeof dataPrefix));
         }
         return dataPrefix;
@@ -914,14 +965,20 @@
      *
      * @param {string} html The string to tokenize.
      * @param {string|null|undefined} atomicTags (Optional) Comma separated list of atomic tag
-     *    names; null or undefined selects the default list. The list applies to this call only.
+     *    names; null, undefined or '' selects the default list. The list applies to this call
+     *    only.
      *
      * @return {Array.<Object>} The list of tokens. An end tag that HTML implies where the
      *    document leaves it out (an li ended by the next li) is a token of its own with no text,
      *    see createImpliedEndToken.
+     *
+     * @throws {InvalidOptionError} If atomicTags is invalid.
+     * @throws {TypeError} If html is not a string.
      */
     function htmlToTokens(html, atomicTags){
-        return tokenize(html, parseAtomicTags(atomicTags));
+        var atomicTagNames = parseAtomicTags(atomicTags);
+        rejectNonString(html, 'html');
+        return tokenize(html, atomicTagNames);
     }
 
     /**
@@ -3180,13 +3237,13 @@
      * @param {string} html A document.
      * @param {string} operationIndexAttribute The operation index attribute name of the call.
      *
-     * @throws {TypeError} If a start tag in the document has data-diff-node,
+     * @throws {ReservedAttributeError} If a start tag in the document has data-diff-node,
      *    data-diff-deleted-id or the operation index attribute (names compared in ASCII
      *    lower case, as HTML reads them).
      */
     function rejectReservedAttributes(html, operationIndexAttribute){
         // Every reserved name begins with 'data-'; most documents can be passed at once.
-        if (typeof html !== 'string' || !/data-/i.test(html)){
+        if (!/data-/i.test(html)){
             return;
         }
         var reserved = [DIFF_NODE_ATTRIBUTE, DELETED_ID_ATTRIBUTE, operationIndexAttribute];
@@ -3196,7 +3253,8 @@
             attributes.forEach(function(attribute){
                 var name = asciiLowerCase(html.slice(attribute.nameStart, attribute.nameEnd));
                 if (reserved.indexOf(name) !== -1){
-                    throw new TypeError('the input has a start tag with the attribute "' + name +
+                    throw new ReservedAttributeError('the input has a start tag with the ' +
+                        'attribute "' + name +
                         '", which the diff reserves for its own markup (' + reserved.join(', ') +
                         '): ' + JSON.stringify(html.slice(start, Math.min(tag.end, start + 120))));
                 }
@@ -3395,8 +3453,9 @@
      *      tag names the tokens were made with; null or undefined selects the default list.
      *
      * @return {string} The rendering of the list of operations.
-     * @throws {TypeError} If an option is invalid, or a token's start tag carries a reserved
-     *      attribute (see rejectReservedAttributes).
+     * @throws {InvalidOptionError} If an option is invalid.
+     * @throws {ReservedAttributeError} If a token's start tag carries a reserved attribute (see
+     *      rejectReservedAttributes).
      */
     function renderOperations(beforeTokens, afterTokens, operations, dataPrefix, className,
             atomicTags){
@@ -3547,22 +3606,27 @@
      *      operation index data attribute will be named `data-${dataPrefix-}operation-index`.
      *      Only letters, digits and hyphens are accepted.
      * @param {string} atomicTags (Optional) Comma separated list of atomic tag names. The
-     *     list has to be in the form `tag1,tag2,...` e. g. `head,script,style`; each name is a
-     *     letter followed by letters, digits or hyphens, compared case-insensitively. If null or
-     *     undefined, the default list `iframe,object,math,svg,script,video,head,style,a,textarea`
-     *     is used.
+     *     list has to be in the form `tag1,tag2,...` e. g. `head,script,style`; each name is an
+     *     ASCII letter followed by the characters of a custom element name (see
+     *     ATOMIC_TAG_NAME), compared ignoring ASCII case. If null, undefined or '', the default
+     *     list `iframe,object,math,svg,script,video,head,style,a,textarea` is used.
      *     The list applies to this call only.
      *
      * @return {string} The combined HTML content with differences wrapped in <ins> and <del> tags.
-     * @throws {TypeError} If className, dataPrefix or atomicTags is invalid, or if a start tag in
-     *     either document carries an attribute the diff adds itself: data-diff-node,
-     *     data-diff-deleted-id or the operation index attribute of this call.
+     * @throws {InvalidOptionError} If className, dataPrefix or atomicTags is invalid (checked
+     *     first, whatever the inputs).
+     * @throws {TypeError} If before or after is not a string.
+     * @throws {ReservedAttributeError} If a start tag in either document carries an attribute
+     *     the diff adds itself: data-diff-node, data-diff-deleted-id or the operation index
+     *     attribute of this call.
      */
     function diff(before, after, className, dataPrefix, atomicTags){
         // Validate first, so that an invalid option fails the same way whatever the inputs.
         var escapedClass = escapedClassName(className);
         var prefix = validatedDataPrefix(dataPrefix);
         var atomicTagNames = parseAtomicTags(atomicTags);
+        rejectNonString(before, 'before');
+        rejectNonString(after, 'after');
         // Before the shortcut, so that such input fails the same way whether or not it changed.
         rejectReservedAttributes(before, operationIndexAttributeName(prefix));
         if (after !== before){
@@ -3577,6 +3641,8 @@
         return render(before, after, ops, prefix, escapedClass);
     }
 
+    diff.InvalidOptionError = InvalidOptionError;
+    diff.ReservedAttributeError = ReservedAttributeError;
     diff.htmlToTokens = htmlToTokens;
     diff.findMatchingBlocks = findMatchingBlocks;
     findMatchingBlocks.findBestMatch = findBestMatch;

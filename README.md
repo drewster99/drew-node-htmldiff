@@ -14,7 +14,11 @@ those defects; see *Changes from node-htmldiff 0.9.4*.
 npm i drew-node-htmldiff
 ```
 
-Requires Node.js 10 or later (the tokenizer uses Unicode property escapes, `\p{…}`).
+Requires Node.js 10 or later (the tokenizer uses Unicode property escapes, `\p{…}`). The one
+runtime dependency is [`entities`](https://github.com/fb55/entities) 7.x, which decodes HTML
+character references as browsers do; npm installs it. (`entities` 8 and later are ES modules only
+and need Node.js 20.19 or later, so this package stays on 7, the last major version with a
+CommonJS build.)
 
 ```javascript
 const diff = require('drew-node-htmldiff');
@@ -56,6 +60,12 @@ version because some outputs differ and invalid options now throw.
   tokenized as ordinary markup instead of swallowing the rest of the document) are all handled.
 - **Per call.** The atomic tag list applies to that call only; in 0.9.4 it was module-global and
   leaked into later `htmlToTokens` calls.
+- **Raw text elements are always single tokens**, whatever the atomic list: `script`, `style`,
+  `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `noscript` and `plaintext` (outside
+  `svg`/`math`). Their content is text, so `<ins>` inside a `<title>` would be shown as literal
+  text and inside a `<script>` would change the script. A changed one is deleted and inserted
+  whole. An atomic element's scan skips over raw text children (`<a><script>"</a>"</script></a>`
+  is one link).
 
 ### Links, images and embedded objects
 
@@ -77,21 +87,45 @@ version because some outputs differ and invalid options now throw.
 
 - **Validation.** `className` must be a string, `null` or `undefined`, and is HTML-escaped (0.9.4
   inserted it raw, so `"><script>` injected markup). `dataPrefix` must consist of letters,
-  digits and hyphens. `atomicTags` must be a comma separated list of names, each a letter
-  followed by letters, digits or hyphens; it never reaches a regular expression (0.9.4 used it
-  as regular-expression source: `a(` threw, `.` matched every one-letter tag, `(a|aa)+`
-  backtracked exponentially). An invalid option throws a `TypeError` before any work, whatever
-  the inputs.
+  digits and hyphens. `atomicTags` must be a comma separated list of tag names; it never
+  reaches a regular expression (0.9.4 used it as regular-expression source: `a(` threw, `.`
+  matched every one-letter tag, `(a|aa)+` backtracked exponentially). Each name is an ASCII
+  letter followed by ASCII letters and the characters HTML allows in a custom element name
+  (digits, `-`, `.`, `_`, and non-ASCII letters such as `é` or `α`), so every HTML tag name and
+  every custom element name is accepted (`my-widget`, `my_widget`, `x.y`); names compare
+  ignoring ASCII case only. An empty string means the default list, as in 0.9.4. An invalid
+  option throws an `InvalidOptionError` (a `TypeError`) before any work, whatever the inputs.
+- **Inputs must be strings.** `before` and `after` that are not strings throw a `TypeError`
+  (0.9.4 returned `''` for `diff(123, 456)`, `null` for `diff(null, null)`, and failed inside the
+  tokenizer for `undefined`).
 
 ### Tokenizer
 
-- A `>` inside a quoted attribute value no longer ends the tag (0.9.4 could put diff markup
-  inside an attribute and turn inert attribute text into live markup).
+- **Tags are read as HTML reads them**: one state machine for tag names and attributes (before
+  name, name, after name, before value, quoted and unquoted values, self-closing), shared by the
+  tokenizer, the keys and tag pairing. A `>` inside a quoted attribute value no longer ends the
+  tag (0.9.4 could put diff markup inside an attribute and turn inert attribute text into live
+  markup); `=` at the start of an attribute name is part of the name; `<div data-url=/a/>` is not
+  self-closing (the `/` belongs to the value).
+- **Constructs the input ends inside** (an unclosed attribute quote, a tag without `>`, a raw
+  text element without its end tag, `plaintext`, an unclosed bogus comment or CDATA section) run
+  to the end of the input, as in HTML, and are one token marked `unterminated`. Such a token is
+  never wrapped and is emitted last: anything written after it would be read as part of it (a
+  quote in a later marker would close its open value and turn the text after it into live
+  markup).
 - A `<` not followed by a letter, `/`, `!` or `?` is text (`a < b`), not the start of a tag.
-- **Comments** follow the HTML comment-end rules (`<!-->`, `<!--->`); an unterminated `<!--` is
-  kept as text instead of swallowing the rest; text on both sides of a removed comment is joined,
-  so `a<!-- -->b` → `ab` is no change.
-- **CDATA**: `<![CDATA[ a > b ]]>` is one token, compared by its text; no diff markup inside it.
+- **Comments** follow the HTML comment-end rules (`<!-->`, `<!--->`); an unterminated `<!--` runs
+  to the end of the input and is removed, as the browser hides everything after it. Text on both
+  sides of a removed comment is compared joined, so `a<!-- -->b` → `ab` is no change; the
+  comment stays in the word's text in the output, so the output keeps the input's bytes
+  (`&<!--x-->copy;` is not turned into `&copy;`).
+- **CDATA**: in `svg` and `math` content, `<![CDATA[ a > b ]]>` is one token, compared by its
+  text. Elsewhere HTML reads `<![CDATA[` as a bogus comment ending at the first `>`, and so does
+  the tokenizer.
+- **ASCII case folding**: tag and attribute names compare ignoring ASCII case only, as in HTML
+  (`<X-Å>` and `<x-å>` are different elements).
+- **Character references** are decoded as HTML decodes them, with the full named-reference table
+  and the numeric remapping (`&copy;` equals `©`; `&#128;` is `€`), using `entities`.
 - **Unicode words**: iteration is by code point (emoji are no longer split into invalid UTF-16
   halves), and word characters are letters, digits and combining marks of every script plus
   `_`, `#` and `@`, so `naïve` or `Ångström` is one word, not several.
@@ -123,55 +157,112 @@ version because some outputs differ and invalid options now throw.
 - **Optional end tags.** Tags pair as HTML pairs them: an end tag the document leaves out
   (`<li>` ended by the next `<li>` or by `</ul>`, `<p>` by a `<div>`, `td`, `tr`, `dt`, `dd`,
   `option`, `colgroup`, …) is implied, and the tokens include it as a token with no text. So
-  `<ul><li>A</ul>` → `<ul></ul>` marks the item itself deleted, and `<li>A</ul>` equals
-  `<li>A</li></ul>`. In a change, an implied end tag is written out. A `/` on an HTML element
-  that is not void (`<div/>`) is ignored, as in HTML; in `svg` and `math` it ends the element.
+  `<li>A</ul>` equals `<li>A</li></ul>`, and deleting an item whose end tag is left out marks
+  the item itself deleted. In a change, an implied end tag is written out:
+
+  ```html
+  <!-- <ul><li>A</ul> → <ul></ul> -->
+  <ul><li data-diff-node="del" data-operation-index="1"><del data-operation-index="1">A</del></li></ul>
+  ```
+
+  A `/` on an HTML element that is not void (`<div/>`) is ignored, as in HTML; in `svg` and
+  `math` it ends the element.
 - **One head.** When the head changes, only the new head is emitted, with
   `data-diff-node="changed"` on its start tag (two heads made the browser move both into the
-  body). A head only inserted is marked `data-diff-node="ins"` on its start tag.
+  body). A head only inserted is marked `data-diff-node="ins"` on its start tag:
+
+  ```html
+  <!-- <html><head><title>A</title></head><body>x</body></html> → <html><head><title>B</title></head><body>x</body></html> -->
+  <html><head data-diff-node="changed" data-operation-index="1"><title>B</title></head><body>x</body></html>
+  ```
 - **Deleted active elements are inert.** A deleted `style`, `script`, `link`, `meta` or `base`,
   a deleted head, and a deleted element holding one of these (a `style` in an `svg`) are emitted
   inside `<template data-diff-node="del" data-operation-index="…">`: a deleted style sheet in a
   `<del>` still styled the page.
+
+  ```html
+  <!-- <p>a</p><style>p{}</style> → <p>a</p> -->
+  <p>a</p><template data-diff-node="del" data-operation-index="1"><style>p{}</style></template>
+  ```
 - **Restricted void elements** (`col`, `source`, `track`, `param`, `area`, and inserted `link`,
   `meta`, `base`) are marked with `data-diff-node` on the tag, never wrapped:
   `<colgroup><ins><col></ins>` is reparsed into two column groups.
+
+  ```html
+  <!-- <table><colgroup></colgroup></table> → <table><colgroup><col></colgroup></table> -->
+  <table><colgroup><col data-diff-node="ins" data-operation-index="1"></colgroup></table>
+  ```
 - **No duplicate ids.** In an element emitted as deleted, `id` is renamed `data-diff-deleted-id`.
 - **Reserved attributes.** `data-diff-node`, `data-diff-deleted-id` and the call's operation
   index attribute (`data-operation-index`, or `data-<prefix>-operation-index`) are the diff's
-  own markup: an input start tag carrying one makes `diff` throw a `TypeError` (text, comments
-  and script source may contain the names).
+  own markup: an input start tag carrying one makes `diff` throw a `ReservedAttributeError` (a
+  `TypeError`), even when the inputs are identical. Text, comments, script source and
+  unterminated tags may contain the names.
 
 ### Matching and performance
 
 - **Popular tokens do not start a match** (Python difflib's "autojunk" rule): in an after document
   of at least 200 tokens, a token occurring more than floor(n / 100) + 1 times (such as `<p>` or
   `the`) can extend a match but not start one. Within a range shorter than 200 tokens popular
-  tokens may still start a match.
+  tokens may still start a match. In a range of 200 or more tokens, the equal tokens at its
+  start and end are matched first, and a range with no match under the rule is searched again
+  with popular tokens allowed, so a table of `Yes`/`No` cells or text of common words shows only
+  what changed.
+- **Anchors first.** In a range of 1,000 or more tokens, tokens (or runs of 4 or 16 tokens) that
+  occur once in each document and in the same order (patience diff) split the range; the
+  longest-match search runs only between them.
+- **Work budget.** The search is bounded by 64 units of work per token of both documents. Typical
+  documents use almost none of it. When very repetitive text without anchors (one word repeated
+  thousands of times with scattered edits) spends it, the remaining large ranges are not
+  searched: each is shown as one change, the old text deleted and the new text inserted, as a
+  balanced region. Nothing is lost; the output is less precise there.
 - **Memory is linear.** 0.9.4 kept a copy of its segment in every match: a 61 KB input exhausted
   a 4 GB heap. Match traversal is iterative (no deep recursion).
-- Measured with Node 22; "before" is the code immediately before the fix:
+- Measured with Node 22, `diff`, best of 3 in a fresh process; "before anchoring" is this fork
+  before the anchors and budget were added (it already had linear memory and autojunk):
 
-  | Input | Size | Time, before → now | Peak memory, before → now |
+  | Input | Size | Before anchoring | Now |
   |---|---|---|---|
-  | `w0 X w1 X …` → `… Y`, 2,000 changes | 15 KB | 1,549 ms → 105 ms | 769 MB → 60 MB |
-  | the same, 8,000 changes | 61 KB | heap exhausted (4 GB) → 1,536 ms | 4,251 MB → 86 MB |
-  | `<p>Paragraph N is a draft.</p>` × 256, draft → final | 8 KB | 1,679 ms → 13 ms | 101 MB → 55 MB |
-  | the same × 512 | 16 KB | 5,687 ms → 28 ms | 152 MB → 56 MB |
+  | Every 10th paragraph replaced, filler text (70 words) × 800 | 141 KB | 1,767 ms | 55 ms |
+  | the same × 3,200 | 563 KB | 72,151 ms | 196 ms |
+  | Every 10th paragraph replaced, prose (600 words) × 800 | 151 KB | 583 ms | 42 ms |
+  | the same × 3,200 | 605 KB | 16,088 ms | 250 ms |
+  | `w0 X w1 X …` → `… Y`, 8,000 changes | 61 KB | 1,306 ms | 23 ms |
+  | the same, 16,000 changes | 130 KB | 6,230 ms | 65 ms |
+  | `<p>Paragraph N is a draft.</p>` × 4,096, draft → final | 131 KB | 976 ms | 27 ms |
+  | Paragraphs twice each, every 10th second copy replaced, × 1,600 | 609 KB | 14,039 ms | 291 ms |
+  | One word × 8,000, every 50th changed (both: one replacement; budget spent) | 16 KB | 5 ms | 86 ms |
+  | A legal agreement, two versions | 184 K tokens | 1,911 ms | 104 ms |
+
+  On typical documents the time grows about ×1.7–2.3 when the input doubles (near-linear).
+  Earlier fixes, measured against the code immediately before each fix:
+
+  | Input | Size | Time, before → now | Peak memory, before → after the fix |
+  |---|---|---|---|
+  | `w0 X w1 X …` → `… Y`, 2,000 changes | 15 KB | 1,549 ms → 6 ms | 769 MB → 60 MB |
+  | the same, 8,000 changes | 61 KB | heap exhausted (4 GB) → 23 ms | 4,251 MB → 86 MB |
+  | `<p>Paragraph N is a draft.</p>` × 512, draft → final | 16 KB | 5,687 ms → 4 ms | 152 MB → 56 MB |
   | 400,000-character `data:` image, tokenizing | 391 KB | 8,754 ms → 1 ms | |
   | 400,000-character comment, tokenizing | 391 KB | 8,067 ms → 0 ms | |
   | 80,000 `<`, tokenizing | 78 KB | 4,665 ms → 20 ms | |
 
-  Time is still roughly quadratic in the number of separate changes.
-
 ### Other
 
 - `diff.htmlToTokens(html, atomicTags?)` no longer throws when called before the first `diff`
-  call, and is declared in the TypeScript typings with its token type `{ string, key }`.
-- Command line: an empty input file is an empty document; an invalid option or a failed write
-  prints a message (no stack trace) and exits with code 1; an output path that is one of the
-  inputs (by any spelling, symbolic link or hard link) is refused; `--version` prints the
-  package version.
+  call, and is declared in the TypeScript typings with its token type (see *API*).
+- Error classes: `diff.InvalidOptionError` and `diff.ReservedAttributeError`, both `TypeError`
+  subclasses, are exported and declared in the typings.
+- The UMD wrapper checks `define.amd`, so a page with an unrelated global `define` still gets
+  `module.exports` or the global.
+- Command line: an empty input file is an empty document; the diff is written to stdout exactly
+  (0.9.4 added a newline with `console.log`); every write is checked (a closed pipe or an
+  unwritable descriptor exits with code 1); an invalid option, a reserved attribute in an
+  input, an unreadable input or a failed write prints a message to stderr (no stack trace) and
+  exits with code 1, as does
+  an invalid command line (with the usage); an output that is one of the inputs (by any
+  spelling, symbolic link or hard link) is refused, checked on the opened file itself, so a link
+  made while the diff runs cannot redirect the write onto an input; `--help` prints the usage to
+  stdout and exits with code 0; `--version` prints the package version.
 
 ## Known behaviour
 
@@ -181,7 +272,9 @@ version because some outputs differ and invalid options now throw.
   `data`, an iframe's `srcdoc`, and atomic elements other than links (`svg`, `math`, `video`,
   `script`, …), which are compared by their content.
 - **Comments are removed** from the output, except a comment inside a word (`a<!-- -->b`), which
-  stays in the word's text so that the output keeps the input's bytes.
+  stays in the word's text so that the output keeps the input's bytes, and a comment inside an
+  atomic element, which stays in that element. Identical inputs are returned unchanged,
+  comments included.
 - **Unchanged tokens are emitted in the new document's spelling**, and whitespace that only the old
   document has is not shown.
 - **The output is not sanitized.** It contains the markup of both inputs, including inserted
@@ -213,11 +306,12 @@ instead it will insert the appropriate tags for changed/added/deleted text nodes
 tags or tag hierarchies.
 
 The module can be used as module in Node.js, with RequireJS, or even just as a script tag. It
-depends on the [`entities`](https://github.com/fb55/entities) package to decode character
-references: Node.js and bundlers install and load it as a dependency, and RequireJS loads it by
-the module name `entities`. As a plain script tag, load `entities` first as the global `entities`
-(an object with `decodeHTML` and `decodeHTMLAttribute`); without it, loading htmldiff throws an
-error.
+depends on the [`entities`](https://github.com/fb55/entities) package, version 7, to decode
+character references: Node.js (CommonJS, Node.js 10 or later) and bundlers install and load it
+as a dependency, and RequireJS (AMD, detected by `define.amd`) loads it by the module name
+`entities`. As a plain script tag, load `entities` first as the global `entities` (an object
+with `decodeHTML` and `decodeHTMLAttribute`); without it, loading htmldiff throws an `Error`
+naming the package.
 
 ## API
 
@@ -254,15 +348,62 @@ and so does an empty string for `className` and `dataPrefix`:
 - `atomicTags` (string) Comma separated list of tag names. The list has to be in the form 
   `tag1,tag2,...` e. g. `head,script,style`. An atomic tag is one whose child nodes should 
   not be compared - the entire tag should be treated as one token. This is useful for tags 
-  where it does not make sense to insert `<ins>` and `<del>` tags. Each name must match a
-  tag name exactly (case-insensitively): `a` matches `<a href="…">` but not `<article>`. If
-  not used, the default list will be used:
+  where it does not make sense to insert `<ins>` and `<del>` tags. Each name is an ASCII letter
+  followed by ASCII letters, digits, `-`, `.`, `_` or the other characters of a custom element
+  name, and must match a tag name exactly, ignoring ASCII case: `a` matches `<a href="…">` but
+  not `<article>`. If not used (`null`, `undefined` or `''`), the default list will be used:
   `iframe,object,math,svg,script,video,head,style,a,textarea`.
 
-`diff` throws a `TypeError` if `className`, `dataPrefix` or `atomicTags` is invalid.
+### Errors
 
-`diff.htmlToTokens(html, atomicTags?)` returns the tokens `diff` compares, as
-`{ string, key }` objects: `string` is the token's text, `key` the value it is compared by.
+- `diff.InvalidOptionError` (a `TypeError`): `className`, `dataPrefix` or `atomicTags` is invalid.
+  Options are checked first, before the inputs.
+- `TypeError`: `before` or `after` is not a string.
+- `diff.ReservedAttributeError` (a `TypeError`): a start tag in either input carries
+  `data-diff-node`, `data-diff-deleted-id` or the call's operation index attribute (see
+  *Reserved attributes* above).
+
+Any other exception is a defect; please report it.
+
+```javascript
+try {
+    output = diff(before, after, className, dataPrefix, atomicTags);
+} catch (error) {
+    if (error instanceof diff.InvalidOptionError || error instanceof diff.ReservedAttributeError) {
+        // The caller's options or input; error.message says which.
+    } else {
+        throw error;
+    }
+}
+```
+
+### Tokens
+
+`diff.htmlToTokens(html, atomicTags?)` returns the tokens `diff` compares, in document order
+(`atomicTags` as for `diff`; it throws `InvalidOptionError` for an invalid list and `TypeError`
+when `html` is not a string). Each token is an object:
+
+- `string`: the token's source text. The strings of all tokens, joined, give the document back,
+  except comments between tokens, which are not in any token. A comment inside a word
+  (`a<!--x-->b`) stays in that word's `string`; a comment inside an atomic element stays in its
+  `string`.
+- `key`: the value tokens are compared by; tokens with equal keys are the same. For text,
+  character references are decoded (`&copy;` and `©` have the same key) and comments inside a
+  word are left out (`a<!--x-->b` has the key `ab`). Tags and whole elements have the keys
+  described above: a link's `href` and content, an image's `src`, an atomic element's content.
+- `unterminated: true` (only when true): the input ends inside this token (an unclosed attribute
+  quote, a tag without `>`, a raw text element without its end tag, `plaintext`, an unclosed
+  bogus comment or CDATA section). It runs to the end of the input and is the last token;
+  `diff` never wraps it.
+- `implied: true` (only when true): an end tag HTML implies where the document leaves it out (an
+  `li` ended by the next `li` or by `</ul>`). Its `string` is `''` and its `key` is that of the
+  written end tag (`</li>`).
+
+```javascript
+diff.htmlToTokens('<ul><li>A</ul>');
+// [{string: '<ul>', key: '<ul>'}, {string: '<li>', key: '<li>'}, {string: 'A', key: 'A'},
+//  {string: '', key: '</li>', implied: true}, {string: '</ul>', key: '</ul>'}]
+```
 
 ### Example
 
@@ -297,6 +438,7 @@ Result:
 ```bash
 htmldiff beforeFile afterFile diffedFile [-c className] [-p dataPrefix] [-t atomicTags]
 htmldiff --version
+htmldiff --help
 ```
 
 Parameters: 
@@ -307,16 +449,22 @@ Parameters:
 
 - `diffedFile` Name of the diffed HTML output file. All differences between
   `beforeFile` and `afterFile` will be surrounded with `<ins>` and `<del>`
-  tags. If diffedFile is `-` (minus) the result will be written with 
-  `console.log()` to stdout. It must not be one of the input files.
+  tags. If diffedFile is `-` (minus) the result is written to stdout exactly as `diff` returns
+  it (no newline is added). It must not be one of the input files: the output file is opened
+  without truncating it and compared, by device and inode, with the inputs that were read;
+  only then is it truncated and written, through the same descriptor.
 
 Options:
 
 `-c className`, `-p dataPrefix` and `-t atomicTags` are all optional. For a
 description please see API documentation above.
 
-On an invalid option, an unreadable input, an output that is an input, or a failed write, the
-command prints a message to stderr and exits with code 1.
+On an invalid command line (missing file names, an unknown or repeated option, an option without
+its value), the command prints a message and the usage to stderr and exits with code 1. On an
+invalid option value, an input with a reserved attribute, an unreadable input, an output that is
+an input, or a failed write (to a file or to stdout, such as a closed pipe), it prints a message
+to stderr and exits with code 1. `--help` prints the usage to stdout and exits with code 0. Any
+other error is a defect and is reported with its stack trace.
 
 
 ## Development
@@ -328,7 +476,7 @@ the typings (`npm run typingstest`) and runs all the tests from the `test` direc
 `npm run testsample` diffs the HTML sample files from the directory `sample` and logs the result
 to the console. `npm pack` and `npm publish` run `npm run make` first.
 
-See `CHANGELOG.md` for the release history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the release history.
 
 
 ## Credits

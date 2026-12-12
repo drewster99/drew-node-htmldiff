@@ -53,6 +53,7 @@ describe('Review fixes, Phase 6: command line interface', function(){
         fs.rmdirSync(dir);
     });
 
+    // Phase 8D.4: stdout receives the diff exactly, without the newline console.log added.
     describe('ordinary use', function(){
         it('should write the diff to the output file', function(){
             var result = runCLI(['before.html', 'after.html', 'out.html'], dir);
@@ -68,7 +69,7 @@ describe('Review fixes, Phase 6: command line interface', function(){
 
             expect(result.status).to.equal(0);
             expect(result.stdout).to.equal(
-                '<p>a<ins data-x-operation-index="1" class="k"> b</ins></p>\n');
+                '<p>a<ins data-x-operation-index="1" class="k"> b</ins></p>');
         });
 
         it('should replace an existing output file that is not an input', function(){
@@ -91,7 +92,7 @@ describe('Review fixes, Phase 6: command line interface', function(){
             expect(result.status).to.equal(0);
             expect(result.stderr).to.equal('');
             expect(result.stdout).to.equal('<p data-diff-node="ins" data-operation-index="0">' +
-                '<ins data-operation-index="0">a b</ins></p>\n');
+                '<ins data-operation-index="0">a b</ins></p>');
         });
 
         it('should diff an empty after file as an empty document', function(){
@@ -102,7 +103,7 @@ describe('Review fixes, Phase 6: command line interface', function(){
             expect(result.status).to.equal(0);
             expect(result.stderr).to.equal('');
             expect(result.stdout).to.equal('<p data-diff-node="del" data-operation-index="0">' +
-                '<del data-operation-index="0">a</del></p>\n');
+                '<del data-operation-index="0">a</del></p>');
         });
 
         it('should write an empty output for two empty files', function(){
@@ -224,9 +225,10 @@ describe('Review fixes, Phase 6: command line interface', function(){
         it('should show the package version and the default atomic tags in the usage', function(){
             var result = runCLI([], dir);
 
+            // Phase 8D.4: an invalid command line reports on stderr.
             expect(result.status).to.equal(1);
-            expect(result.stdout).to.contain('v' + PACKAGE_VERSION + '\n');
-            expect(result.stdout).to.contain('"' + DEFAULT_ATOMIC_TAGS + '"');
+            expect(result.stderr).to.contain('v' + PACKAGE_VERSION + '\n');
+            expect(result.stderr).to.contain('"' + DEFAULT_ATOMIC_TAGS + '"');
         });
     });
 });

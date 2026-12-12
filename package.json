@@ -48,7 +48,8 @@
     "files": [
         "js/htmldiff.js",
         "js/htmldiff.d.ts",
-        "htmldiff-cli.js"
+        "htmldiff-cli.js",
+        "CHANGELOG.md"
     ],
     "types": "js/htmldiff.d.ts",
     "dependencies": {

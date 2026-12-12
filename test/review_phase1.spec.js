@@ -110,13 +110,15 @@ describe('Review fixes, Phase 1: caller options', function(){
             expect(best).to.be.below(20);
         });
 
-        it('should reject "x.note" instead of matching x-note', function(){
-            expect(function(){ diff('a', 'b', null, null, 'x.note'); })
-                .to.throw(TypeError, /atomicTags/);
-        });
+        it('should read "x.note" as a name (Phase 8D.2), not as a pattern matching x-note',
+            function(){
+                expect(diff.htmlToTokens('<x-note>a b</x-note>', 'x.note').length).to.equal(5);
+                expect(diff.htmlToTokens('<x.note>a b</x.note>', 'x.note').length).to.equal(1);
+            });
 
-        it('should reject empty names, including a trailing comma and the empty string', function(){
-            ['a,', ',a', 'a,,b', '', ' ', '1a', '-a', 'a b'].forEach(function(atomicTags){
+        it('should reject empty names, including a trailing comma and a blank list', function(){
+            // '' is the default list since Phase 8D.2, as in 0.9.4.
+            ['a,', ',a', 'a,,b', ' ', '1a', '-a', 'a b'].forEach(function(atomicTags){
                 expect(function(){ diff('a', 'b', null, null, atomicTags); })
                     .to.throw(TypeError, /atomicTags/);
             });

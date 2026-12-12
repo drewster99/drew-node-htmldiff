@@ -3,25 +3,40 @@
 ## 1.0.0 — 2026-12-11
 
 First release as `drew-node-htmldiff`, a maintained fork of `node-htmldiff` 0.9.4
-(idesis-gmbh/htmldiff.js). Major version: some outputs differ from 0.9.4 and invalid options now
-throw. Details and measurements: README, *Changes from node-htmldiff 0.9.4*, and
-`docs/plans/2026-12-11-review-fixes.md`.
+(idesis-gmbh/htmldiff.js). Major version: some outputs differ from 0.9.4 and invalid options and
+inputs now throw. Details and measurements: README, *Changes from node-htmldiff 0.9.4*, and
+`docs/plans/2026-12-11-review-fixes.md` in the repository.
 
 ### Breaking
 
-- Invalid `className`, `dataPrefix` or `atomicTags` throws `TypeError` before any work.
-  `className` is HTML-escaped; `dataPrefix` accepts letters, digits and hyphens; `atomicTags` is
-  a comma separated list of tag names and is never used as a regular expression.
+- Invalid `className`, `dataPrefix` or `atomicTags` throws `InvalidOptionError` (exported as
+  `diff.InvalidOptionError`, a `TypeError` subclass) before any work. `className` is
+  HTML-escaped; `dataPrefix` accepts letters, digits and hyphens; `atomicTags` is a comma
+  separated list of tag names (an ASCII letter, then ASCII letters and custom element name
+  characters: digits, `-`, `.`, `_`, non-ASCII letters) and is never used as a regular
+  expression; `''` means the default list, as in 0.9.4.
+- `before` or `after` that is not a string throws `TypeError` (0.9.4 returned `''` or `null`, or
+  failed inside the tokenizer); `htmlToTokens` likewise for a non-string document.
+- An input start tag carrying `data-diff-node`, `data-diff-deleted-id` or the call's operation
+  index attribute throws `ReservedAttributeError` (exported, a `TypeError` subclass), also for
+  identical inputs.
 - Links are compared by `href` presence and value plus their content (text with character
   references decoded and whitespace runs compared as one space, not trimmed; inner markup
-  verbatim; comments ignored). Whitespace counts in script, style, textarea, xmp and pre content.
-- An input start tag carrying `data-diff-node`, `data-diff-deleted-id` or the call's operation
-  index attribute throws `TypeError`.
-- `htmlToTokens` includes a token with no text (`implied: true`) for each end tag HTML implies.
+  verbatim; comments ignored). An `iframe` is compared by `src`, `srcdoc` and content, an
+  `object` by `data` and fallback content. Whitespace counts in script, style, textarea, xmp
+  and pre content.
+- Raw text elements (`script`, `style`, `textarea`, `title`, `xmp`, `iframe`, `noembed`,
+  `noframes`, `noscript`, `plaintext`) are always single tokens, whatever the atomic list.
+- Character references are decoded as HTML decodes them (the `entities` package, the first
+  runtime dependency): `&copy;` equals `©`.
+- Tag and attribute names fold ASCII case only.
+- `htmlToTokens` includes a token with no text (`implied: true`) for each end tag HTML implies,
+  and marks a token the input ends inside `unterminated: true`.
 - A changed head is emitted once, as the new head with `data-diff-node="changed"`; deleted
-  active elements (`style`, `script`, `link`, `meta`, `base`) are emitted inside an inert
-  `<template data-diff-node="del">`; `col`, `source`, `track`, `param`, `area` are marked by
-  attribute; in deleted elements `id` becomes `data-diff-deleted-id`.
+  active elements (`style`, `script`, `link`, `meta`, `base`, and elements holding one) are
+  emitted inside an inert `<template data-diff-node="del">`; `col`, `source`, `track`, `param`,
+  `area` and inserted `link`, `meta`, `base` are marked by attribute, never wrapped; in deleted
+  elements `id` becomes `data-diff-deleted-id`.
 - Word tokens follow Unicode: letters, digits and combining marks of every script, iterated by
   code point.
 - `textarea` is atomic by default; the default list is
@@ -29,34 +44,54 @@ throw. Details and measurements: README, *Changes from node-htmldiff 0.9.4*, and
 - Structural changes render as balanced regions: replaced elements keep their tags marked with
   `data-diff-node="del"`/`"ins"`, their text in `<del>`/`<ins>`.
 - Popular tokens in an after document of at least 200 tokens do not start a match (difflib
-  autojunk).
+  autojunk); very repetitive ranges that exhaust the matching work budget are shown as one
+  balanced replacement.
+- Command line: the diff is written to stdout without an added newline; usage and argument
+  errors go to stderr (exit 1); `--help` prints to stdout and exits 0.
 - Requires Node.js 10 or later.
 
 ### Fixed
 
 - Atomic tags match their exact name (`a` no longer swallows `<article>`, `<aside>`, …).
 - Atomic elements other than links are compared by content; atomic element ends (`</a >`,
-  nesting, comments inside, `<svg />`, unclosed start tags) are recognized.
+  nesting, comments inside, raw text children, `<svg />`, unclosed start tags) are recognized.
 - The atomic tag list applies per call; `htmlToTokens` works before the first `diff` call.
-- Tokenizer: quoted `>` in attributes, literal `<` in text, HTML comment-end rules and
-  unterminated comments, text joined around removed comments, CDATA as one token; linear time.
+- Tokenizer: tags and attributes follow the HTML tokenizer states (quoted `>`, `=` at the start
+  of a name, unquoted values ending in `/`); an unclosed quote, a tag without `>` or an unclosed
+  raw text element runs to the end of the input as one unterminated token, emitted last and
+  never wrapped; literal `<` in text; HTML comment-end rules, an unterminated comment runs to
+  the end and is removed; text joined around removed comments for comparison while the output
+  keeps the comment's bytes; CDATA as one token in svg/math, a bogus comment elsewhere; linear
+  time.
 - One attribute parser for all keys (quoted, unquoted, valueless, case-insensitive names);
   exact `data-uuid` removal.
-- Matching: linear memory, iterative traversal, matches sorted once.
+- Tag pairing follows HTML's optional end tags (`li`, `p`, `td`, `tr`, `dt`, `dd`, `option`,
+  `colgroup`, …), so deleting an item whose end tag is omitted marks the item; a `/` on a
+  non-void HTML element is ignored.
+- Matching: linear memory, iterative traversal, matches sorted once; equal ends of large ranges
+  peeled and ranges of only popular tokens retried, so repetitive tables and common-word text
+  show only what changed; large ranges anchored on tokens unique in both documents (patience
+  diff) with a work budget: near-linear time on typical documents (a 563 KB document with every
+  10th paragraph replaced: 72 s → 0.2 s).
 - Rendering: whitespace that only the new document has is kept; void elements recognized by
   name; case-insensitive tag pairing; the whitespace merge works; output is properly nested
   when both inputs are.
-- CLI: empty input files are empty documents; invalid options and write failures print a
-  message and exit 1 without a stack trace; an output path that is an input (any spelling,
-  symbolic link or hard link) is refused; `--version` and the usage read the version from
-  `package.json`.
+- UMD wrapper checks `define.amd`.
+- CLI: empty input files are empty documents; invalid options, reserved attributes, unreadable
+  inputs and write failures print a message to stderr and exit 1 without a stack trace (other
+  exceptions keep theirs); writes to stdout are checked (closed pipe, unwritable descriptor);
+  an output that is an input (any spelling, symbolic link or hard link) is refused by comparing
+  the opened output with the opened inputs before truncating, so a link made during the run
+  cannot redirect the write; `--version` and the usage read the version from `package.json`.
 
 ### Packaging
 
 - Package name `drew-node-htmldiff`; repository, homepage and issues on
   github.com/drewster99/drew-node-htmldiff; maintainer Andrew Benson; original author and
   contributors kept.
-- Ships only `js/htmldiff.js`, `js/htmldiff.d.ts`, `htmldiff-cli.js`, `README.md`, `LICENSE` and
-  `package.json`; `prepack` builds the CLI.
-- Typings declare `htmlToTokens` and the token type, document the `TypeError`, and list the
-  correct default atomic tags.
+- Dependency: `entities` `^7.0.1` (the last major version with a CommonJS build). A plain
+  `<script>` needs the global `entities` loaded first; AMD loads it by name.
+- Ships only `js/htmldiff.js`, `js/htmldiff.d.ts`, `htmldiff-cli.js`, `README.md`,
+  `CHANGELOG.md`, `LICENSE` and `package.json`; `prepack` builds the CLI.
+- Typings declare `htmlToTokens`, the token type (`string`, `key`, `unterminated`, `implied`),
+  `InvalidOptionError` and `ReservedAttributeError`, and list the correct default atomic tags.
