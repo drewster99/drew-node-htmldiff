@@ -642,3 +642,47 @@ unreadable input, the two README example checks). The typings test gained the er
   test reads stderr (no arguments is an invalid command line).
 - Not done (decision): no way to turn atomic tags off (no row asked for it; `''` keeps 0.9.4's
   meaning).
+
+## Phase 9 — Third review (Codex = C3, Claude = K3), 2026-12-11
+
+Reports: C3 and K3 (scratchpad `fork-review3-codex.md`, `fork-review3-claude.md`). Both found no
+failure in ~40,000 randomized nested diffs with default options and no crash in 200,000 fragment
+diffs; the findings come from targeted inputs. All are fixed.
+
+### 9A — Tokenizer and comparison
+| # | Finding | Fix |
+|---|---|---|
+| 9A.1 | Unclosed `textarea`/`xmp`/`title`/`plaintext` at end of input: changes unmarked, deleted text shown as current or twice (C3-3, K3-1) | An unclosed raw-text element (not `plaintext`) is a whole element whose end tag the end of input implies; it is diffed and rendered like a closed one (`</name>` written out). Unclosed `plaintext`: old content rendered as escaped text in `<del>`, new in an `<ins>` that the end of input closes |
+| 9A.2 | Removing a comment between tokens turns text into markup (`<<!-- -->b>old`) (C3-1) | A literal `<` in text is always serialized so that it cannot start markup in the output (emit `&lt;` for text `<` adjacent to a removed comment), or the comment is kept; choose and test with a parse of the output |
+| 9A.3 | Script end detection ignores the script-data escaped/double-escaped states (C3-2) | `script` content scanned with the HTML script-data states; shared by atomic scanning, keys and the reserved-attribute scan |
+| 9A.4 | SVG/MathML namespace and HTML integration points (`foreignObject`, `annotation-xml`, `desc`, `title` in svg) not tracked: raw text, nesting and reserved-attribute checks break (C3-5) | Track the namespace stack and integration points in every scan |
+| 9A.5 | Whitespace: `<pre>`/`<listing>` whitespace changes unmarked; nbsp ≡ space; `<pre>` leading newline inserted visibly (C3-8, K3-4) | Inside `pre`/`listing`, whitespace tokens compare exactly and whitespace-only changes are marked; nbsp and space are different keys; a wrapper never makes the newline HTML drops after `<pre>` significant |
+| 9A.6 | Entity spellings split words differently (`abc&#65;d` vs `abcAd`; `AT&T` vs `AT&amp;T`) (C3, K3-11) | Word boundaries from decoded text; source spans kept for output |
+| 9A.7 | Fallback tag-name key regex disagrees with the state machine (U+1680 names; `<div/>`) (C3) | All tag keys from the state machine's parsed name |
+| 9A.8 | Uppercase `dataPrefix` bypasses the reserved-attribute check (C3-7, K3-7) | ASCII-lowercase the generated attribute name for comparison and output |
+
+### 9B — Rendering and keys
+| # | Finding | Fix |
+|---|---|---|
+| 9B.1 | Atomic or wrapped elements that only fit a specific parent (`tr`, `td`, `th`, `tbody`, `li`, `dt`, `dd`, `option`, `caption`, …) wrapped in `<ins>`/`<del>`: parser moves markers out (C3-6, K3-5); `<ins>`/`<del>` inside `<option>`/`<select>` ignored by the parser (K3-6) | Mark such elements with `data-diff-node` on their own start tag; a changed option is shown as old and new options, each marked |
+| 9B.2 | Unpaired deleted start/end tags written out live, unmarked (K3-2) | Implied end tokens for every element left open when an enclosing element closes or input ends (as the HTML parser does); never emit a deleted unpaired tag live |
+| 9B.3 | Implied end rendered as nothing before a change: deleted content moves into the previous element (K3-8) | Write the implied end tag out when a change follows it |
+| 9B.4 | Omitted `<head>` (implied by `<title>` etc.) not handled by the single-head rule (C3-10); inserted/changed doctype emitted inside `<ins>`, changing document mode (C3-11) | Recognize the implied head; the after document's doctype is emitted first, unwrapped, and its change recorded on a legal element |
+| 9B.5 | Deleted atomic descendants keep live duplicate ids (C3-12) | Rename ids on every start tag in a deleted subtree (not in attribute values or raw text) |
+| 9B.6 | Deleted content still acts (iframes load, autoplay media play, `on*` handlers run); the inert template hides all text of a deleted element that contains a style/script (C3-13, K3-10) | In deleted content: iframe/embed/object/frame elements go into inert templates; `on*` attributes and `autoplay` are renamed `data-diff-deleted-…`; a deleted element containing an active descendant keeps its visible text — only the active descendants are made inert |
+| 9B.7 | Keys: `object` `data` key collides with markup (C3-9); attribute-only changes to embedded/visible content (`img srcset`, `embed src`, `audio`/`video`/`source src`/`srcset`, `input value`) unmarked (K3-9) | Structured keys for object (data presence/value/content) and for these resource/value attributes |
+
+### 9C — Matching
+| # | Finding | Fix |
+|---|---|---|
+| 9C.1 | Budget charges one unit per candidate although extension loops compare long runs: quadratic (C3-4) | Charge every token comparison in both extension loops; assert counted work in tests (not wall time) |
+| 9C.2 | Budget exhausted on small repetitive tables/lists: whole table shown replaced (100 rows: 163 cells instead of 10) (K3-3) | Replace the whole-range-replacement fallback with Myers' O(ND) diff (linear-space, D capped); only when D exceeds its cap is the range one balanced replacement |
+
+### 9D — CLI, API, docs
+| # | Finding | Fix |
+|---|---|---|
+| 9D.1 | A failed write destroys the previous output file (C3-14) | Regular files: write a temporary file in the destination directory, then rename over the destination on success; the input-alias refusal stays (checked on the destination's identity before rename); document behaviour for symlinked destinations |
+| 9D.2 | Program named `htmldiff-cli` in messages, installed as `htmldiff`; invalid UTF-8 silently replaced (K3-12) | Name `htmldiff`; invalid UTF-8 input is an error (exit 1) |
+| 9D.3 | `engines >=10` but `fstat` bigint needs 10.5 (C3) | `engines >=10.5.0` (state the reason) |
+| 9D.4 | Exported helpers not in typings (C3) | Decide public surface: declare supported helpers; mark test-only exports internal (`_internal` namespace) |
+| 9D.5 | README/`--help` overpromise wrappers; README calls unclosed-construct changes invisible (C3, K3-1) | Describe wrapper and attribute forms and every rule changed in Phase 9 |
